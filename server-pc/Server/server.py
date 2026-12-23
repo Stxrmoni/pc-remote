@@ -170,28 +170,43 @@ def find(text):
 
 ACTS = {'turn_on': '', 'shut_down': 'shutdown', 'restart': 'restart', 'done_for_the_night': 'night', 'lock': 'lock', 'sleep': 'sleep', 'mute': 'mute', 'louder': 'volup', 'quieter': 'voldown'}
 ASKS = {'shutdown': 'Shut down your main PC?', 'restart': 'Restart your main PC?', 'night': 'Close your apps and shut down?'}
-def ai(text):
-    """Free AI running on this PC through Ollama. It can only choose from the approved names below."""
+PROVIDERS = [  # tried in order; all free
+    {'name': 'Groq', 'url': 'https://api.groq.com/openai/v1', 'model': 'openai/gpt-oss-120b', 'key': 'groq_key', 'strict': True},
+    {'name': 'OVHcloud', 'url': 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1', 'model': 'Qwen3.8-27B', 'key': None, 'strict': False},
+    {'name': 'OVHcloud', 'url': 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1', 'model': 'gpt-oss-120b', 'key': None, 'strict': False},
+]
+def providers():
     c = cfg.get('ai') or {}
-    if not c.get('model'): return None
+    return [p for p in PROVIDERS if c.get('on') and (not p['key'] or c.get(p['key']))]
+
+def ai(text):
+    """Ask a free online AI. It can only choose from the approved names below, and its answer is checked."""
     opts = {a['name']: [a['id']] for a in cfg.get('apps', [])}
     opts.update({'button: ' + g['name']: g['apps'] for g in cfg.get('groups', [])})
     nick = '; '.join(f'"{k}" means {n[0]}' for k, v in cfg.get('nicknames', {}).items() if (n := names([v])))
-    schema = {'type': 'object', 'required': ['open', 'action'], 'properties': {
-        'open': {'type': 'array', 'maxItems': 8, 'items': {'type': 'string', 'enum': list(opts) or ['none']}}, 'action': {'type': 'string', 'enum': ['none', *ACTS]}}}
-    sysm = ('You control a home PC. Pick what to open and at most one action for the request. Only pick apps that clearly fit it. '
-            'Respect "do not". If nothing fits, use an empty list and "none". Things you can open: ' + ', '.join(opts) + '. ' + (nick and 'Nicknames: ' + nick))
-    body = {'model': c['model'], 'stream': False, 'format': schema, 'keep_alive': '30m', 'options': {'temperature': 0, 'num_predict': 150},
-            'messages': [{'role': 'system', 'content': sysm}, {'role': 'user', 'content': text}]}
-    try:
-        r = urllib.request.Request(c.get('url', 'http://127.0.0.1:11434') + '/api/chat', json.dumps(body).encode(), {'Content-Type': 'application/json'})
-        with urllib.request.urlopen(r, timeout=80) as x: d = json.loads(json.load(x)['message']['content'])
-        ids = []
-        for n in d.get('open', []):
-            for i in opts.get(n, []):
-                if i not in ids: ids.append(i)
-        return ids, d.get('action') if d.get('action') in ACTS else 'none'
-    except (OSError, ValueError, KeyError, TypeError, AttributeError): return None
+    schema = {'type': 'object', 'required': ['open', 'action'], 'additionalProperties': False, 'properties': {
+        'open': {'type': 'array', 'items': {'type': 'string', 'enum': list(opts) or ['none']}}, 'action': {'type': 'string', 'enum': ['none', *ACTS]}}}
+    sysm = ('You control a home PC. For the request, pick what to open and at most one action. Pick only things that clearly fit it. '
+            'Respect "do not". If nothing fits, use an empty list and "none". The PC wakes by itself if something is opened. '
+            'Reply with only JSON like {"open": ["exact name"], "action": "none"}. '
+            f'Things you can open: {json.dumps(list(opts))}. Actions: {json.dumps(["none", *ACTS])}. ' + (nick and 'Nicknames: ' + nick))
+    for p in providers():
+        body = {'model': p['model'], 'temperature': 0, 'max_tokens': 1000, 'messages': [{'role': 'system', 'content': sysm}, {'role': 'user', 'content': text}]}
+        if p['strict']: body['response_format'] = {'type': 'json_schema', 'json_schema': {'name': 'pc', 'strict': True, 'schema': schema}}
+        head = {'Content-Type': 'application/json', 'User-Agent': 'pc-remote/1.0'}
+        if p['key']: head['Authorization'] = 'Bearer ' + cfg['ai'][p['key']]
+        try:
+            r = urllib.request.Request(p['url'] + '/chat/completions', json.dumps(body).encode(), head)
+            with urllib.request.urlopen(r, timeout=20) as x: t = json.load(x)['choices'][0]['message']['content']
+            d = json.loads(t[t.index('{'):t.rindex('}') + 1])
+            ids = []
+            for n in d['open'][:8]:
+                for i in opts.get(n, []):
+                    if i not in ids: ids.append(i)
+            return ids, d.get('action') if d.get('action') in ACTS else 'none'
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
+            print(f'{p["name"]} failed: {type(e).__name__} {getattr(e, "code", "")}', flush=True)
+    return None
 
 def ask_ai(text, fallback):
     r = ai(text)
@@ -210,6 +225,10 @@ def ask(text):
         if re.search(pat, t): return {'say': f'{"Shut down" if act == "shutdown" else "Restart"} your main PC?', 'confirm': act}
     ids = find(text)
     on = re.search(r' (turn (it |my pc |the pc |my computer )?on|wake|start up|boot|power on|on my way|heading home|coming home) ', t)
+    if ids and not re.search(r' (open|launch|load) ', t) and providers():
+        # "minecraft sesh with the guys": keep the named app and let the AI add what fits.
+        got = ai(text)
+        if got and ACTS.get(got[1]) not in ASKS: ids += [i for i in got[0] if i not in ids]
     if ids or on:
         return {'say': start(ids)}
     for w, a, s in (('lock', 'lock', 'Locked.'), ('sleep', 'sleep', 'Going to sleep.'), ('mute', 'mute', 'Mute toggled.'), ('louder', 'volup', 'Volume up.'), ('quieter', 'voldown', 'Volume down.')):
@@ -264,7 +283,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if p != '/api/status': return self.out(404, {'error': 'Not found'})
         d = seen['data'] or {}
         self.out(200, {'name': cfg.get('main_name') or 'Main PC', 'online': bool(d), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': cfg.get('apps', []), 'groups': cfg.get('groups', []),
-                       'job': dict(job), 'server': stats(), 'settings': {'ip': cfg['main_ip'], 'mac': cfg.get('main_mac', ''), 'nicknames': cfg.get('nicknames', {}), 'alerts': bool(cfg.get('alerts')), 'topic': cfg['ntfy'], 'ai': (cfg.get('ai') or {}).get('model', '')}})
+                       'job': dict(job), 'server': stats(), 'settings': {'ip': cfg['main_ip'], 'mac': cfg.get('main_mac', ''), 'nicknames': cfg.get('nicknames', {}), 'alerts': bool(cfg.get('alerts')), 'topic': cfg['ntfy'], 'ai': ', then '.join(dict.fromkeys(p['name'] for p in providers()))}})
     def do_POST(self):
         if not self.ok(): return
         try:

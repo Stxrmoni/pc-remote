@@ -9,23 +9,23 @@ APP="$HOME/pc-remote"; mkdir -p "$APP"; chmod 700 "$APP"
 sudo systemctl stop pc-remote 2>/dev/null || true
 cp server.py page.html icon.png "$APP/"
 if [ -f "$APP/config.json" ]; then echo "Keeping your existing settings."; else install -m 600 config.json "$APP/config.json"; fi
-RAM=$(awk '/MemTotal/{print int($2/1048576+0.5)}' /proc/meminfo)
-if [ "$RAM" -ge 12 ]; then MODEL=qwen2.5:3b; SIZE="about 2 GB"; elif [ "$RAM" -ge 6 ]; then MODEL=qwen2.5:1.5b; SIZE="about 1 GB"; else MODEL=""; fi
-HAVE=$(python3 -c 'import json,sys;print((json.load(open(sys.argv[1])).get("ai") or {}).get("model",""))' "$APP/config.json")
-if [ -n "$HAVE" ]; then echo "AI already set up: $HAVE"
-elif [ -z "$MODEL" ]; then echo "This PC has ${RAM} GB of memory, too little for the free AI. The word matcher still works."
+HAVE=$(python3 -c 'import json,sys;print("yes" if (json.load(open(sys.argv[1])).get("ai") or {}).get("on") else "")' "$APP/config.json")
+if [ -n "$HAVE" ]; then read -rp "The AI is already set up. Change it? (y/n) " A
 else
-  read -rp "Install the free AI too? It runs on this PC and downloads $SIZE, plus Ollama. (y/n) " A
-  if [[ "$A" =~ ^[Yy] ]]; then
-    if (command -v curl >/dev/null || sudo apt-get install -y curl) && (command -v ollama >/dev/null || curl -fsSL https://ollama.com/install.sh | sh) && ollama pull "$MODEL"; then
-      python3 - "$APP/config.json" "$MODEL" <<'PYEOF'
-import json, sys
-c = json.load(open(sys.argv[1])); c['ai'] = {'model': sys.argv[2]}
+  echo "Optional: a free online AI for vaguer requests, like 'set me up for a chill night'."
+  echo "Those requests, plus your app, button and nickname names, are sent to Groq, or OVHcloud as a backup."
+  read -rp "Turn it on? (y/n) " A
+fi
+if [[ "$A" =~ ^[Yy] ]]; then
+  echo "Make a free key at https://console.groq.com, then paste it here. It stays hidden as you paste."
+  read -rsp "Groq key (or press Enter to use only the slower backup): " GK; echo
+  GK="$GK" python3 - "$APP/config.json" <<'PYEOF'
+import json, os, sys
+c = json.load(open(sys.argv[1])); k = os.environ['GK'].strip()
+c['ai'] = {'on': True, 'groq_key': k or (c.get('ai') or {}).get('groq_key', '')}
 json.dump(c, open(sys.argv[1], 'w'), indent=1)
 PYEOF
-    else echo "The AI did not install. Everything else still works, and you can run this again later."; fi
-  fi
-fi
+elif [ -z "$HAVE" ]; then echo "AI left off. App names and nicknames still work."; fi
 sudo tee /etc/systemd/system/pc-remote.service >/dev/null <<UNIT
 [Unit]
 Description=PC Remote

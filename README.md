@@ -25,7 +25,7 @@ Control a Windows PC from your phone: open apps, change the volume, use a trackp
 
 - Turn the main PC on with Wake-on-LAN, then open your apps
 - Type or dictate requests like "turn on my PC and open Roblox Studio"
-- Optional local AI through [Ollama](https://ollama.com) for vaguer requests
+- Optional free AI for vaguer requests, using [Groq](https://groq.com) with [OVHcloud](https://www.ovhcloud.com) as a backup
 - Phone alerts through [ntfy](https://ntfy.sh)
 
 ## Set up the main PC
@@ -59,6 +59,7 @@ Waking from fully off usually needs an ethernet cable, Wake-on-LAN turned on in 
 - The phone can only open items approved on the PC. It cannot send commands to run.
 - The trackpad and keyboard can control anything on your screen, so they stay off until you set a PIN.
 - Pages use plain HTTP on your home network. Tailscale encrypts the connection when you're away.
+- If you turn on the AI, vaguer requests are sent to Groq or OVHcloud, along with your app, button and nickname names. Requests that name an app are matched on your server and sent nowhere. Your Groq key stays in the server's private settings file.
 - Alerts pass through the public ntfy.sh service and leave out app and file names.
 
 ## Remove it
