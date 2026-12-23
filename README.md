@@ -1,2 +1,73 @@
-# pc-remote
-Control and wake a Windows PC from your phone. Self-hosted and free.
+<img src="main-pc/files/icon.png" width="96" alt="PC Remote icon">
+
+# PC Remote
+
+Control a Windows PC from your phone: open apps, change the volume, use a trackpad, shut it down and wake it up again. It runs on your own PCs and is free to use.
+
+> **Early version.** Opening apps works on a real PC. The other features have mostly been tested against a simulated one, so expect some rough edges.
+
+## What it does
+
+**Main PC (Windows)**
+
+- Open one app or a group of apps with one tap
+- Volume slider, mute and play/pause
+- Trackpad and keyboard, protected by a PIN
+- Lock, sleep, restart and shut down
+- "Done for the night" closes your apps, then shuts down only if they all closed
+
+**Optional server PC (always-on Ubuntu)**
+
+- Turn the main PC on with Wake-on-LAN, then open your apps
+- Type or dictate requests like "turn on my PC and open Roblox Studio"
+- Optional local AI through [Ollama](https://ollama.com) for vaguer requests
+- Phone alerts through [ntfy](https://ntfy.sh)
+
+## Set up the main PC
+
+You need Windows 10 or 11. Download this repo (**Code > Download ZIP**), extract it and open `main-pc`.
+
+1. Run **1 - Check my PC** to see your network details. It changes nothing in Windows.
+2. Run **2 - Install**.
+3. Run **3 - Choose apps** to pick what your phone can open.
+4. Run **4 - Connect phone** and scan the code on your home Wi-Fi.
+5. Optional: run **5 - Set trackpad PIN**.
+
+On iPhone, open the page in Safari and choose **Share > Add to Home Screen**.
+
+## Set up the server PC (optional)
+
+1. On the main PC, open `server-pc` and run **Prepare server files**.
+2. Copy the `Server` folder to your Ubuntu PC. It now contains private keys, so don't share it.
+3. In that folder, run `bash install.sh`, then scan the new code.
+
+To use it away from home, install [Tailscale](https://tailscale.com) on the server and your phone, then use the server's Tailscale address in the link.
+
+### Waking the PC
+
+Waking from fully off usually needs an ethernet cable, Wake-on-LAN turned on in the BIOS and Fast Startup turned off. **2 - Install** can handle the Windows settings.
+
+## Security
+
+- **Never open its ports on your router.** It is made for a home network or Tailscale.
+- Every request needs a random key made on your PC. Anyone with your phone link can use the remote, so keep it private.
+- The phone can only open items approved on the PC. It cannot send commands to run.
+- The trackpad and keyboard can control anything on your screen, so they stay off until you set a PIN.
+- Pages use plain HTTP on your home network. Tailscale encrypts the connection when you're away.
+- Alerts pass through the public ntfy.sh service and leave out app and file names.
+
+## Remove it
+
+Run **Uninstall** in `main-pc`. On the server:
+
+```bash
+sudo systemctl disable --now pc-remote
+sudo rm /etc/systemd/system/pc-remote.service /etc/sudoers.d/pc-remote
+rm -r ~/pc-remote
+```
+
+If you use the ufw firewall, also remove its rules for port 8770.
+
+## Credits
+
+QR codes use [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) by Kazuhiko Arase, under the MIT license.

@@ -1,0 +1,94 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>PC Remote</title><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="theme-color" content="#14181d"><meta name="apple-mobile-web-app-title" content="PC Remote"><meta name="apple-mobile-web-app-status-bar-style" content="black"><link rel="icon" href="/icon.png"><link rel="apple-touch-icon" href="/icon.png">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#14181d;color:#eef1f4;font:17px/1.4 system-ui,sans-serif;padding:20px 16px calc(90px + env(safe-area-inset-bottom));max-width:560px;margin:auto}
+h1{font-size:24px;margin:0}h2{font-size:15px;color:#a3afbb;margin:28px 0 10px;font-weight:600}
+#state{color:#a3afbb;margin:4px 0 0}#state.on{color:#74d99f}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:10px}.g3{grid-template-columns:repeat(4,1fr)}
+button{font:inherit;color:inherit;background:#252c34;border:0;border-radius:12px;min-height:54px;padding:10px 12px;cursor:pointer;overflow-wrap:anywhere}
+button:active{background:#36404b}button:focus-visible,input:focus-visible{outline:3px solid #74d99f;outline-offset:2px}
+.main{background:#2c6e4c;font-weight:600}.warn{background:#5a2c2c}.quiet{background:none;color:#a3afbb;min-height:44px;text-decoration:underline}
+.row{display:flex;gap:8px;margin-bottom:10px}.row .main{flex:1;text-align:left}
+label{display:flex;gap:12px;align-items:center;min-height:46px}input[type=checkbox]{width:22px;height:22px;accent-color:#74d99f}
+input[type=text],select{font:inherit;width:100%;padding:12px;border-radius:10px;border:1px solid #4a5561;background:#1c2127;color:inherit}
+dialog{background:#1c2127;color:inherit;border:0;border-radius:16px;width:min(92vw,440px);max-height:85vh;padding:20px}dialog::backdrop{background:#000a}
+#msg{position:fixed;left:16px;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));background:#eef1f4;color:#14181d;border-radius:12px;padding:14px;display:none;max-width:528px;margin:auto}
+#count{background:#5a2c2c;border-radius:12px;padding:14px;margin-top:16px;display:none;align-items:center;justify-content:space-between;gap:10px}#count button{background:#eef1f4;color:#14181d}
+.sv{display:none}.has .sv{display:block}
+input[type=range]{width:100%;height:44px;accent-color:#74d99f;margin:0}
+#tp{width:100vw;max-width:none;height:100dvh;max-height:none;border-radius:0;margin:0;padding:14px;background:#14181d}#tp[open]{display:flex;flex-direction:column;gap:10px}
+#pad{flex:1;min-height:160px;background:#252c34;border-radius:16px;touch-action:none;display:grid;place-items:center;text-align:center;color:#a3afbb;padding:16px;user-select:none;-webkit-user-select:none}
+#keys{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}#keys button{padding:6px;min-height:48px;font-size:15px}
+</style></head><body>
+<h1 id="name">PC Remote</h1><p id="state" role="status">Connecting...</p>
+<button class="main" id="wake" style="width:100%;margin-top:16px;display:none">Turn on</button>
+<div id="job" style="display:none;background:#252c34;border-radius:12px;padding:14px;margin-top:16px;align-items:center;justify-content:space-between;gap:10px"><span></span><button id="stop">Stop</button></div>
+<form id="ask" class="sv" style="margin-top:16px"><div style="display:flex;gap:8px"><input type="text" id="say" maxlength="500" placeholder="Turn on my PC and open..." aria-label="Tell your PC what to do" autocomplete="off"><button class="main" style="flex:none;min-width:64px;white-space:nowrap">Go</button></div></form><p id="reply" role="status" style="margin:8px 0 0;color:#a3afbb"></p>
+<div id="count"><span></span><button data-a="cancel">Cancel</button></div>
+<h2>Launch buttons</h2><div id="groups"></div><button class="quiet" id="new">Make a launch button</button>
+<h2>Open one app</h2><div class="g" id="apps"></div>
+<h2>Sound</h2><input type="range" id="vol" min="0" max="100" aria-label="Volume"><p id="vt" style="margin:0 0 10px;color:#a3afbb"></p><div class="g g3"><button data-a="voldown" aria-label="Volume down">Vol -</button><button data-a="volup" aria-label="Volume up">Vol +</button><button data-a="mute">Mute</button><button data-a="playpause" aria-label="Play or pause">Play</button></div>
+<h2>Mouse and keyboard</h2><button id="tpo" style="width:100%">Trackpad</button>
+<h2>Power</h2><button class="main" id="night" style="width:100%;margin-bottom:10px">Done for the night</button><p id="nt" role="status" style="margin:0 0 10px"></p><div class="g"><button data-a="lock">Lock</button><button data-a="sleep">Sleep</button><button class="warn" data-a="restart">Restart</button><button class="warn" data-a="shutdown">Shut down</button></div>
+<div class="sv"><h2>Server PC</h2><p id="srv" style="margin:0 0 10px"></p><button class="warn" id="srvr" style="width:100%">Restart server PC</button><button class="quiet" id="set">Settings</button></div>
+<dialog id="sd"><form method="dialog"><h1 style="font-size:20px;margin-bottom:14px">Settings</h1><p style="margin:0 0 4px">Main PC address</p><input type="text" id="sip"><p style="margin:12px 0 4px">Main PC MAC address</p><input type="text" id="smac"><label><input type="checkbox" id="sal">Phone alerts</label><p id="stp" style="margin:0;color:#a3afbb;overflow-wrap:anywhere"></p><button type="button" class="quiet" id="sta">Send a test alert</button><p id="sai" style="margin:12px 0 0;color:#a3afbb"></p><p style="margin:12px 0 4px">Nicknames</p><div id="nk"></div><button type="button" class="quiet" id="nadd">Add a nickname</button><div class="g"><button type="button" id="scan">Cancel</button><button type="button" class="main" id="ssave">Save</button></div></form></dialog>
+<dialog id="dlg"><form method="dialog"><h1 style="font-size:20px;margin-bottom:14px">Launch button</h1><input type="text" id="gname" maxlength="40" placeholder="Name, e.g. Roblox coding" aria-label="Button name"><div id="picks" style="margin:12px 0"></div>
+<div class="g"><button type="button" id="cancel">Cancel</button><button type="button" class="main" id="save">Save</button></div><button type="button" class="quiet" id="del">Delete this button</button></form></dialog>
+<dialog id="tp"><div style="display:flex;justify-content:space-between;align-items:center"><h1 style="font-size:20px">Trackpad</h1><button id="tpx">Close</button></div>
+<form id="pinf"><p>Enter your trackpad PIN</p><div style="display:flex;gap:8px"><input type="password" id="pin" inputmode="numeric" maxlength="12" autocomplete="off" aria-label="PIN" style="font:inherit;flex:1;min-width:0;padding:12px;border-radius:10px;border:1px solid #4a5561;background:#1c2127;color:inherit"><button class="main">Unlock</button></div><p id="pine" role="alert"></p></form>
+<div id="pad">Slide to move, tap to click.<br>Two fingers: slide to scroll, tap to right-click.</div>
+<div id="tk"><form id="tf" style="display:flex;gap:8px;margin-bottom:8px"><input type="text" id="tt" maxlength="500" placeholder="Type here, then Send" aria-label="Text to type on your PC" autocomplete="off"><button class="main" style="flex:none">Send</button></form>
+<div id="keys"><button data-k="esc">Esc</button><button data-k="tab">Tab</button><button data-k="up" aria-label="Up">&#8593;</button><button data-k="back">Delete</button><button data-k="enter">Enter</button><button data-w="f" aria-label="Full screen, the F key">Full</button><button data-k="left" aria-label="Left">&#8592;</button><button data-k="down" aria-label="Down">&#8595;</button><button data-k="right" aria-label="Right">&#8594;</button><button data-k="space">Space</button></div></div></dialog>
+<div id="msg" role="alert"></div>
+<script>
+const $=q=>document.querySelector(q);let key=location.hash.slice(1),S=null,edit=null,t;
+try{if(key)localStorage.setItem('k',key);else key=localStorage.getItem('k')||''}catch(e){}
+function say(m){$('#msg').textContent=m;$('#msg').style.display='block';clearTimeout(t);t=setTimeout(()=>$('#msg').style.display='none',3500)}
+async function api(p,b){const r=await fetch('/api/'+p,{method:b?'POST':'GET',headers:{'X-Key':key},body:b?JSON.stringify(b):undefined,signal:AbortSignal.timeout(p=='ask'?90000:30000)});
+ if(r.status==401)throw Error('This phone is not connected. Scan the code on your PC again.');const j=await r.json();if(!r.ok)throw Error(j.error);return j}
+const mk=(txt,c,f)=>{const b=document.createElement('button');b.textContent=txt;b.className=c;b.onclick=f;return b};
+let last='',busy=false,drag=false;
+async function load(){try{S=await api('status');const sv=!!S.server;document.body.classList.toggle('has',sv);if(!sv){S.online=true;S.job={busy:false};S.server={}}$('#name').textContent=S.name;$('#state').textContent=S.online?'On and ready':'Off, or not signed in yet';$('#state').className=S.online?'on':'';$('#wake').style.display=S.online||S.job.busy?'none':'';
+ $('#job').style.display=S.job.busy?'flex':'none';$('#job span').textContent=S.job.text;if(busy&&!S.job.busy&&S.job.text)$('#reply').textContent=S.job.text;busy=S.job.busy;
+ const v=S.server,z=[];if('memory'in v)z.push('Memory '+v.memory+'%');if('load'in v)z.push('CPU '+v.load+'%');if('disk'in v)z.push(v.free_gb+' GB free');if('temp'in v)z.push(v.temp+'\u00b0C');if('days'in v)z.push('up '+v.days+(v.days==1?' day':' days'));$('#srv').textContent=z.join(', ');
+ const N=S.night||{};$('#nt').textContent=N.text||'';if(S.volume!=null&&!drag){$('#vol').value=S.volume;$('#vt').textContent='Volume '+S.volume+'%'}$('#vol').disabled=S.volume==null;const c=$('#count'),p=S.pending;c.style.display=p&&p.kind!='sleep'?'flex':'none';if(p)c.firstElementChild.textContent=(p.kind=='restart'?'Restarting':'Shutting down')+' in '+p.seconds+'s';
+ const now=JSON.stringify([S.apps,S.groups]);if(now!=last){last=now;draw()}
+ }catch(e){$('#state').className='';$('#state').textContent=/Scan/.test(e.message)?e.message:'Cannot connect. Check you are on home Wi-Fi or Tailscale, and that the PC is on.'}}
+function draw(){const g=$('#groups'),a=$('#apps');g.replaceChildren();a.replaceChildren();
+ S.groups.forEach((x,i)=>{const r=document.createElement('div');r.className='row';r.append(mk(x.name,'main',()=>launch(x.apps)),mk('Edit','',()=>open_(i)));g.append(r)});
+ S.apps.forEach(x=>a.append(mk(x.name,'',()=>launch([x.id]))))}
+async function launch(ids){if(!ids.length)return say('That button has no apps in it yet.');try{const r=await api('launch',{apps:ids});say(r.say||(r.opened.length?'Opening '+r.opened.join(', ')+'. ':'')+(r.failed.length?'Did not open: '+r.failed.join(', '):''));load()}catch(e){say(e.message)}}
+document.querySelectorAll('[data-a]').forEach(b=>b.onclick=async()=>{const a=b.dataset.a;if((a=='shutdown'||a=='restart')&&!confirm(a=='restart'?'Restart your PC?':'Shut down your PC?'))return;try{await api('action',{action:a});load()}catch(e){say(e.message)}});
+function open_(i){if(!S||!S.online)return say('Turn your main PC on to change buttons.');edit=i;const g=i==null?{name:'',apps:[]}:S.groups[i];$('#gname').value=g.name;$('#del').style.display=i==null?'none':'';const p=$('#picks');p.replaceChildren();
+ S.apps.forEach(x=>{const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.value=x.id;c.checked=g.apps.includes(x.id);l.append(c,x.name);p.append(l)});$('#dlg').showModal()}
+async function put(gs){try{await api('groups',{groups:gs});$('#dlg').close();load()}catch(e){say(e.message)}}
+$('#new').onclick=()=>open_(null);$('#cancel').onclick=()=>$('#dlg').close();
+$('#save').onclick=()=>{const n=$('#gname').value.trim();if(!n)return $('#gname').focus();const x={name:n,apps:[...document.querySelectorAll('#picks input:checked')].map(c=>c.value)},gs=S.groups.slice();edit==null?gs.push(x):gs[edit]=x;put(gs)};
+$('#del').onclick=()=>put(S.groups.filter((_,i)=>i!=edit));$('#dlg form').onsubmit=e=>{e.preventDefault();$('#save').click()};
+const post=async(p,b)=>{try{const r=await api(p,b);if(r.say)say(r.say);load();return r}catch(e){say(e.message)}};
+$('#wake').onclick=()=>post('wake',{});$('#stop').onclick=()=>{busy=false;post('stopjob',{})};
+$('#srvr').onclick=()=>confirm('Restart the server PC? Anything it runs will stop for a minute or two.')&&post('server-restart',{});
+$('#ask').onsubmit=async e=>{e.preventDefault();const q=$('#say').value.trim();if(!q)return;$('#reply').textContent='Thinking...';try{const r=await api('ask',{text:q});$('#reply').textContent=r.say;$('#say').value='';
+ if(r.confirm){if(confirm(r.say)){await api('action',{action:r.confirm});$('#reply').textContent=r.confirm=='night'?'OK, closing your apps first.':'OK, 15 seconds to cancel.'}else $('#reply').textContent='Left it alone.'}load()}catch(x){$('#reply').textContent=x.message}};
+function nick(k,v){const d=document.createElement('div');d.style.cssText='display:flex;gap:8px;margin-bottom:8px';const i=document.createElement('input');i.type='text';i.placeholder='my music';i.value=k;i.setAttribute('aria-label','Nickname');const s=document.createElement('select');s.setAttribute('aria-label','App');s.style.width='50%';S.apps.forEach(a=>s.add(new Option(a.name,a.id,false,a.id==v)));d.append(i,s);$('#nk').append(d)}
+$('#set').onclick=()=>{if(!S)return;$('#sip').value=S.settings.ip;$('#smac').value=S.settings.mac;$('#sal').checked=S.settings.alerts;$('#stp').textContent='In the free ntfy app, subscribe to: '+S.settings.topic;$('#sai').textContent=S.settings.ai?'AI: '+S.settings.ai+', running on your server':'AI: not installed. Requests use app names and nicknames.';$('#nk').replaceChildren();Object.entries(S.settings.nicknames).forEach(([k,v])=>nick(k,v));$('#sd').showModal()};
+$('#nadd').onclick=()=>nick('','');$('#scan').onclick=()=>$('#sd').close();$('#sd form').onsubmit=e=>e.preventDefault();
+$('#ssave').onclick=async()=>{const n={};document.querySelectorAll('#nk>div').forEach(d=>{const k=d.children[0].value.trim();if(k)n[k]=d.children[1].value});if(await post('settings',{ip:$('#sip').value,mac:$('#smac').value,alerts:$('#sal').checked,nicknames:n}))$('#sd').close()};
+$('#sta').onclick=()=>post('testalert',{});
+$('#night').onclick=()=>confirm('Close your apps and shut down?')&&post('action',{action:'night'});
+let vt;$('#vol').oninput=()=>{drag=true;$('#vt').textContent='Volume '+$('#vol').value+'%'};$('#vol').onchange=async()=>{try{await api('volume',{level:+$('#vol').value})}catch(e){say(e.message)}clearTimeout(vt);vt=setTimeout(()=>drag=false,2500)};
+// Trackpad: one request at a time, movement in between is added up.
+let tok='',q=[],mx=0,my=0,sy=0,sending=false;
+function lockPad(m){tok='';$('#pinf').style.display='';$('#pad').style.display=$('#tk').style.display='none';$('#pine').textContent=m||'';$('#pin').value=''}
+$('#tpo').onclick=()=>{if(!S||!S.online)return say('Turn your main PC on first.');if(!S.pin)return say('On your PC, run "5 - Set trackpad PIN" first.');if(!tok)lockPad();$('#tp').showModal()};$('#tpx').onclick=()=>$('#tp').close();
+$('#pinf').onsubmit=async e=>{e.preventDefault();try{tok=(await api('unlock',{pin:$('#pin').value})).token;$('#pinf').style.display='none';$('#pad').style.display='';$('#tk').style.display=''}catch(x){lockPad(x.message)}};
+async function pump(){if(sending||!tok)return;const ev=q.splice(0,30);const x=Math.round(mx),y=Math.round(my),s=Math.round(sy);if(x||y){ev.unshift({t:'m',x,y});mx-=x;my-=y}if(s){ev.push({t:'s',y:s});sy-=s}if(!ev.length)return;
+ sending=true;try{await api('input',{token:tok,ev})}catch(e){q=[];mx=my=sy=0;/PIN/.test(e.message)?lockPad(e.message):say(e.message)}sending=false;pump()}
+const send=e=>{q.push(e);pump()},pts=new Map();let moved=0,maxp=0,t0=0;const pad=$('#pad');
+pad.onpointerdown=e=>{pad.setPointerCapture(e.pointerId);if(!pts.size){moved=0;maxp=0;t0=Date.now()}pts.set(e.pointerId,[e.clientX,e.clientY]);maxp=Math.max(maxp,pts.size)};
+pad.onpointermove=e=>{const o=pts.get(e.pointerId);if(!o)return;const dx=e.clientX-o[0],dy=e.clientY-o[1];pts.set(e.pointerId,[e.clientX,e.clientY]);moved+=Math.abs(dx)+Math.abs(dy);if(moved<6)return;if(pts.size>1)sy+=dy*3;else if(maxp<2){const k=1.4+Math.min(2,Math.hypot(dx,dy)/12);mx+=dx*k;my+=dy*k}pump()};
+pad.onpointerup=e=>{pts.delete(e.pointerId);if(!pts.size&&moved<10&&Date.now()-t0<350)send({t:'c',b:maxp>1?'r':'l'})};pad.onpointercancel=e=>pts.delete(e.pointerId);
+$('#tf').onsubmit=e=>{e.preventDefault();const w=$('#tt').value;if(w){send({t:'w',w});$('#tt').value=''}};
+document.querySelectorAll('#keys button').forEach(b=>b.onclick=()=>send(b.dataset.k?{t:'k',k:b.dataset.k}:{t:'w',w:b.dataset.w}));
+load();setInterval(()=>document.hidden||load(),2500);
+</script></body></html>

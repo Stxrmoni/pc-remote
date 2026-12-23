@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""PC Remote server. Wakes the main PC, passes button presses to its helper, looks after this PC. Standard library only."""
+import http.server, ipaddress, json, os, re, secrets, shutil, socket, subprocess, threading, time, urllib.error, urllib.request, hmac
+
+DIR = os.path.dirname(os.path.abspath(__file__))
+CFG = os.path.join(DIR, 'config.json')
+TEST = bool(os.environ.get('PCREMOTE_TEST'))
+NETS = [ipaddress.ip_network(n) for n in ('127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10')]
+lock = threading.RLock()
+cfg = json.load(open(CFG))
+KEY = cfg['server_key']
+WAIT = int(os.environ.get('PCREMOTE_WAIT', 600))
+job = {'id': 0, 'text': '', 'busy': False}
+seen = {'at': 0, 'data': None}
+
+if not cfg.get('ntfy'): cfg['ntfy'] = 'pcremote-' + secrets.token_hex(12)
+
+def save():
+    with lock:
+        tmp = CFG + '.tmp'
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
+            json.dump(cfg, f, indent=1)
+        os.replace(tmp, CFG)
+
+class Offline(Exception): pass
+class Refused(Exception): pass
+
+def helper(path, body=None, timeout=3):
+    """Call the main PC helper. If its address changed, look it up by name."""
+    def go(ip):
+        r = urllib.request.Request(f'http://{ip}:{cfg.get("port", 8765)}/api/{path}', json.dumps(body).encode() if body is not None else None, {'X-Key': cfg['main_key']})
+        with urllib.request.urlopen(r, timeout=timeout) as x:
+            return json.load(x)
+    try:
+        return go(cfg['main_ip'])
+    except urllib.error.HTTPError as e:
+        try: m = json.load(e).get('error')
+        except (ValueError, OSError, AttributeError): m = None
+        raise Refused(m or 'The main PC refused that request.') from e
+    except (OSError, ValueError):
+        pass
+    if body is None and cfg.get('main_name'):
+        try:
+            ip = socket.getaddrinfo(cfg['main_name'] + '.local', None, socket.AF_INET)[0][4][0]
+            if ip != cfg['main_ip']:
+                d = go(ip); cfg['main_ip'] = ip; save(); return d
+        except (OSError, ValueError):
+            pass
+    raise Offline('Your main PC is off or not reachable.')
+
+def notify(text, title='PC Remote'):
+    """Free phone alerts through ntfy.sh. No app names or file names are sent."""
+    if not cfg.get('alerts'): return
+    def go():
+        try:
+            u = os.environ.get('PCREMOTE_NTFY', 'https://ntfy.sh') + '/' + cfg['ntfy']
+            urllib.request.urlopen(urllib.request.Request(u, text.encode(), {'Title': title}), timeout=10).close()
+        except OSError: pass
+    threading.Thread(target=go, daemon=True).start()
+
+def watch(old, d, away):
+    if away > 60 and not job['busy']: notify('Your main PC is on.')
+    if old:
+        if d.get('downloads', 0) > old.get('downloads', 0): notify('A download finished on your main PC.')
+        t = (d.get('night') or {}).get('text', '')
+        if t.startswith('Not shut down') and t != (old.get('night') or {}).get('text'): notify('Your PC was not shut down because an app is still open.')
+
+def watch_server():
+    try:
+        if float(open('/proc/uptime').read().split()[0]) < 600: time.sleep(20); notify('The server PC restarted.')
+    except (OSError, ValueError): pass
+    told = {}
+    while True:
+        s = stats()
+        for k, bad, t in (('disk', s.get('disk', 0) >= 90, 'The server PC is nearly out of storage.'), ('temp', s.get('temp', 0) >= 85, 'The server PC is running hot.')):
+            if bad and time.time() - told.get(k, 0) > 6 * 3600: told[k] = time.time(); notify(t)
+        time.sleep(60)
+
+def learn_mac():
+    try:
+        out = subprocess.run(['ip', 'neigh', 'show', cfg['main_ip']], capture_output=True, text=True, timeout=3).stdout
+        m = re.search(r'lladdr ([0-9a-f:]{17})', out)
+        if m and m[1] != cfg.get('main_mac'):
+            cfg['main_mac'] = m[1]; save()
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+def poll():
+    """Keep checking the main PC in the background so the page never waits on it."""
+    n, last, prev = 0, time.time(), None
+    while True:
+        try:
+            d = helper('status', timeout=2)
+            watch(prev, d, time.time() - last); last, prev = time.time(), d
+            with lock:
+                seen.update(at=time.time(), data=d)
+                if [d['apps'], d['groups']] != [cfg.get('apps'), cfg.get('groups')]:
+                    cfg['apps'], cfg['groups'] = d['apps'], d['groups']; save()
+            if n % 30 == 0: learn_mac()
+            n += 1
+        except (Offline, Refused, ValueError, KeyError):
+            seen['data'] = None
+        time.sleep(2)
+
+def online(): return seen['data'] is not None
+
+def wake():
+    mac = re.sub('[^0-9a-fA-F]', '', cfg.get('main_mac', ''))
+    if len(mac) != 12: raise ValueError('The main PC MAC address is missing. Add it in Settings.')
+    pkt = b'\xff' * 6 + bytes.fromhex(mac) * 16
+    dests = {'255.255.255.255', re.sub(r'\d+$', '255', cfg['main_ip'])}
+    if TEST: dests = {'127.0.0.1'}
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        for d in dests:
+            for port in ((9999,) if TEST else (7, 9)):
+                try: s.sendto(pkt, (d, port))
+                except OSError: pass
+
+def names(ids): return [a['name'] for a in cfg.get('apps', []) if a['id'] in ids]
+
+def launch(ids):
+    r = helper('launch', {'apps': ids}, timeout=25)
+    t = 'Opened ' + ', '.join(r['opened']) + '.' if r['opened'] else ''
+    if r['failed']: t += ' Did not open: ' + ', '.join(r['failed']) + '.'
+    return t.strip() or 'Nothing to open.'
+
+def start(ids):
+    """Open apps now, or wake the PC first and open them once it is signed in."""
+    known = {a['id'] for a in cfg.get('apps', [])}
+    ids = [i for i in ids if i in known][:20]
+    if online(): return launch(ids) if ids else 'Your PC is already on.'
+    wake()
+    with lock:
+        job['id'] += 1; me = job['id']; job.update(busy=True, text='Waking your PC...')
+    def run():
+        end, last = time.time() + WAIT, time.time()
+        while time.time() < end and job['id'] == me:
+            if online():
+                try: t = 'PC is on. ' + (launch(ids) if ids else '')
+                except (Offline, Refused, ValueError) as e: t = f'PC is on, but the apps did not open: {e}'
+                break
+            if time.time() - last > 15 and time.time() < end - WAIT + 90: wake(); last = time.time()
+            time.sleep(1)
+        else: t = 'Your PC did not respond. It may not have woken, or is waiting for you to sign in.'
+        with lock:
+            if job['id'] != me: return
+            job.update(busy=False, text=t.strip())
+        notify('Your PC is ready.' if t.startswith('PC is on. ') and 'Did not' not in t else 'Your PC is on, but check PC Remote: something did not open.' if t.startswith('PC is on') else 'Your PC did not turn on.')
+    threading.Thread(target=run, daemon=True).start()
+    n = names(ids)
+    return 'Turning on your PC' + (', then opening ' + ', '.join(n) if n else '') + '.'
+
+FILLER = {'app', 'the', 'desktop', 'for', 'windows', 'google', 'microsoft'}
+def words(t): return re.sub(r'[^a-z0-9 ]', ' ', t.lower()).split()
+def find(text):
+    """Match app names, launch buttons and nicknames in plain speech. Longest names win."""
+    t = ' ' + ' '.join(words(text)) + ' '
+    opts = []
+    for a in cfg.get('apps', []):
+        w = words(a['name']); opts.append((' '.join(w), [a['id']]))
+        if len(w) > 1: opts.append((' '.join(x for x in w if x not in FILLER), [a['id']]))
+    for g in cfg.get('groups', []): opts.append((' '.join(words(g['name'])), g['apps']))
+    for k, v in cfg.get('nicknames', {}).items(): opts.append((' '.join(words(k)), [v]))
+    ids = []
+    for n, i in sorted(opts, key=lambda o: -len(o[0])):
+        if n and f' {n} ' in t:
+            t = t.replace(f' {n} ', ' | '); ids += [x for x in i if x not in ids]
+    return ids
+
+ACTS = {'turn_on': '', 'shut_down': 'shutdown', 'restart': 'restart', 'done_for_the_night': 'night', 'lock': 'lock', 'sleep': 'sleep', 'mute': 'mute', 'louder': 'volup', 'quieter': 'voldown'}
+ASKS = {'shutdown': 'Shut down your main PC?', 'restart': 'Restart your main PC?', 'night': 'Close your apps and shut down?'}
+def ai(text):
+    """Free AI running on this PC through Ollama. It can only choose from the approved names below."""
+    c = cfg.get('ai') or {}
+    if not c.get('model'): return None
+    opts = {a['name']: [a['id']] for a in cfg.get('apps', [])}
+    opts.update({'button: ' + g['name']: g['apps'] for g in cfg.get('groups', [])})
+    nick = '; '.join(f'"{k}" means {n[0]}' for k, v in cfg.get('nicknames', {}).items() if (n := names([v])))
+    schema = {'type': 'object', 'required': ['open', 'action'], 'properties': {
+        'open': {'type': 'array', 'maxItems': 8, 'items': {'type': 'string', 'enum': list(opts) or ['none']}}, 'action': {'type': 'string', 'enum': ['none', *ACTS]}}}
+    sysm = ('You control a home PC. Pick what to open and at most one action for the request. Only pick apps that clearly fit it. '
+            'Respect "do not". If nothing fits, use an empty list and "none". Things you can open: ' + ', '.join(opts) + '. ' + (nick and 'Nicknames: ' + nick))
+    body = {'model': c['model'], 'stream': False, 'format': schema, 'keep_alive': '30m', 'options': {'temperature': 0, 'num_predict': 150},
+            'messages': [{'role': 'system', 'content': sysm}, {'role': 'user', 'content': text}]}
+    try:
+        r = urllib.request.Request(c.get('url', 'http://127.0.0.1:11434') + '/api/chat', json.dumps(body).encode(), {'Content-Type': 'application/json'})
+        with urllib.request.urlopen(r, timeout=80) as x: d = json.loads(json.load(x)['message']['content'])
+        ids = []
+        for n in d.get('open', []):
+            for i in opts.get(n, []):
+                if i not in ids: ids.append(i)
+        return ids, d.get('action') if d.get('action') in ACTS else 'none'
+    except (OSError, ValueError, KeyError, TypeError, AttributeError): return None
+
+def ask_ai(text, fallback):
+    r = ai(text)
+    if r is None: return {'say': fallback}
+    ids, act = r
+    if ACTS.get(act) in ASKS: return {'say': ASKS[ACTS[act]], 'confirm': ACTS[act]}
+    if ids or act == 'turn_on': return {'say': start(ids)}
+    if act != 'none': helper('action', {'action': ACTS[act]}); return {'say': 'Done: ' + act.replace('_', ' ') + '.'}
+    return {'say': 'I could not match that to anything I can do. Try naming an app.'}
+
+def ask(text):
+    t = ' ' + ' '.join(words(text)) + ' '
+    if re.search(r" (don t|dont|do not|never) ", t): return ask_ai(text, "I heard a \"don't\" in there, so I did nothing. Tell me just what to do.")
+    if re.search(r' (done for the night|good ?night|going to bed) ', t): return {'say': ASKS['night'], 'confirm': 'night'}
+    for pat, act in ((r' (shut ?down|turn (it |my pc |the pc |my computer )?off|power off) ', 'shutdown'), (r' (restart|reboot) ', 'restart')):
+        if re.search(pat, t): return {'say': f'{"Shut down" if act == "shutdown" else "Restart"} your main PC?', 'confirm': act}
+    ids = find(text)
+    on = re.search(r' (turn (it |my pc |the pc |my computer )?on|wake|start up|boot|power on|on my way|heading home|coming home) ', t)
+    if ids or on:
+        return {'say': start(ids)}
+    for w, a, s in (('lock', 'lock', 'Locked.'), ('sleep', 'sleep', 'Going to sleep.'), ('mute', 'mute', 'Mute toggled.'), ('louder', 'volup', 'Volume up.'), ('quieter', 'voldown', 'Volume down.')):
+        if f' {w} ' in t: helper('action', {'action': a}); return {'say': s}
+    return ask_ai(text, 'I did not recognise any of your apps in that. Try saying their names, or add a nickname in Settings.')
+
+def stats():
+    s = {'name': socket.gethostname()}
+    try:
+        m = dict(l.split(':') for l in open('/proc/meminfo')); g = lambda k: int(m[k].split()[0])
+        s['memory'] = round(100 * (1 - g('MemAvailable') / g('MemTotal')))
+        s['load'] = min(100, round(100 * os.getloadavg()[0] / os.cpu_count()))
+        d = shutil.disk_usage('/'); s['disk'] = round(100 * d.used / d.total); s['free_gb'] = round(d.free / 1e9)
+        s['days'] = int(float(open('/proc/uptime').read().split()[0]) // 86400)
+    except (OSError, KeyError, ValueError): pass
+    temps = []
+    for r, _, fs in os.walk('/sys/class/thermal'):
+        for z in _: 
+            try: temps.append(int(open(f'{r}/{z}/temp').read()) / 1000)
+            except (OSError, ValueError): pass
+        break
+    temps = [x for x in temps if 10 < x < 120]
+    if temps: s['temp'] = round(max(temps))
+    return s
+
+def settings(b):
+    ip, mac = str(b.get('ip', '')).strip(), str(b.get('mac', '')).strip()
+    if ipaddress.ip_address(ip).version != 4 or not ipaddress.ip_address(ip).is_private: raise ValueError('That is not a home network address.')
+    if len(re.sub('[^0-9a-fA-F]', '', mac)) != 12: raise ValueError('That MAC address does not look right.')
+    known, nick = {a['id'] for a in cfg.get('apps', [])}, {}
+    for k, v in list(dict(b.get('nicknames', {})).items())[:50]:
+        if str(k).strip() and v in known: nick[str(k).strip()[:40]] = v
+    with lock: cfg.update(main_ip=ip, main_mac=mac, nicknames=nick, alerts=bool(b.get('alerts'))); save()
+
+class H(http.server.BaseHTTPRequestHandler):
+    timeout = 10
+    def log_message(self, *a): pass
+    def out(self, code, body, kind='application/json'):
+        b = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        for k, v in (('Content-Type', kind if kind.startswith('image') else kind + '; charset=utf-8'), ('Content-Length', str(len(b))), ('Cache-Control', 'no-store'), ('X-Frame-Options', 'DENY'), ('Referrer-Policy', 'no-referrer')): self.send_header(k, v)
+        self.end_headers(); self.wfile.write(b)
+    def ok(self, need=True):
+        if not any(ipaddress.ip_address(self.client_address[0]) in n for n in NETS): self.out(403, {'error': 'Not allowed'}); return False
+        if need and not hmac.compare_digest(self.headers.get('X-Key', '').encode(), KEY.encode()): self.out(401, {'error': 'Wrong key'}); return False
+        return True
+    def do_GET(self):
+        p = self.path.split('?')[0]
+        if p == '/': return self.ok(False) and self.out(200, open(os.path.join(DIR, 'page.html'), 'rb').read(), 'text/html')
+        if p == '/icon.png': return self.ok(False) and self.out(200, open(os.path.join(DIR, 'icon.png'), 'rb').read(), 'image/png')
+        if not self.ok(): return
+        if p != '/api/status': return self.out(404, {'error': 'Not found'})
+        d = seen['data'] or {}
+        self.out(200, {'name': cfg.get('main_name') or 'Main PC', 'online': bool(d), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': cfg.get('apps', []), 'groups': cfg.get('groups', []),
+                       'job': dict(job), 'server': stats(), 'settings': {'ip': cfg['main_ip'], 'mac': cfg.get('main_mac', ''), 'nicknames': cfg.get('nicknames', {}), 'alerts': bool(cfg.get('alerts')), 'topic': cfg['ntfy'], 'ai': (cfg.get('ai') or {}).get('model', '')}})
+    def do_POST(self):
+        if not self.ok(): return
+        try:
+            n = int(self.headers.get('Content-Length', 0))
+            if not 0 < n <= 65536: return self.out(413, {'error': 'Bad size'})
+            b = json.loads(self.rfile.read(n))
+            if not isinstance(b, dict): raise ValueError('Bad request')
+            p = self.path
+            if p == '/api/ask': r = ask(str(b.get('text', ''))[:500])
+            elif p == '/api/launch': r = {'say': start(list(b.get('apps', [])))}
+            elif p == '/api/wake': r = {'say': start([])}
+            elif p == '/api/action': r = helper('action', {'action': str(b.get('action'))})
+            elif p == '/api/volume': r = helper('volume', {'level': int(b.get('level', 0))})
+            elif p == '/api/unlock': r = helper('unlock', {'pin': str(b.get('pin', ''))[:20]})
+            elif p == '/api/input': r = helper('input', {'token': b.get('token'), 'ev': b.get('ev')})
+            elif p == '/api/testalert':
+                if not cfg.get('alerts'): raise ValueError('Turn alerts on and save first.')
+                notify('Alerts are working.'); r = {'say': 'Sent. Check your phone.'}
+            elif p == '/api/groups': r = helper('groups', {'groups': b.get('groups', [])}); seen['data'] = helper('status'); cfg['groups'] = seen['data']['groups']; save()
+            elif p == '/api/settings': settings(b); r = {'say': 'Saved.'}
+            elif p == '/api/stopjob':
+                with lock: job['id'] += 1; job.update(busy=False, text='')
+                r = {'say': 'Cancelled.'}
+            elif p == '/api/server-restart':
+                r = {'say': 'Restarting the server. Back in a minute or two.'}
+                if not TEST: threading.Timer(1, lambda: subprocess.run(['sudo', '-n', '/usr/bin/systemctl', 'reboot'])).start()
+            else: return self.out(404, {'error': 'Not found'})
+            self.out(200, r)
+        except (Offline, Refused, ValueError, TypeError, AttributeError) as e:
+            self.out(400, {'error': str(e) or 'Bad request'})
+
+if __name__ == '__main__':
+    save()
+    threading.Thread(target=poll, daemon=True).start()
+    threading.Thread(target=watch_server, daemon=True).start()
+    http.server.ThreadingHTTPServer(('0.0.0.0', int(os.environ.get('PCREMOTE_PORT', 8770))), H).serve_forever()

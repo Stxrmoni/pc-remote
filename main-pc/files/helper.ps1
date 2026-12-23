@@ -1,0 +1,304 @@
+# PC Remote helper. Runs in your signed-in Windows session.
+# Only does the fixed actions below, and only opens items listed in apps.json.
+param([int]$Port = 8765)
+$ErrorActionPreference = 'Stop'
+$Dir  = $PSScriptRoot
+$Test = [bool]$env:PCREMOTE_TEST
+$Key  = (Get-Content (Join-Path $Dir 'key.txt') -Raw).Trim()
+if ($Key.Length -lt 32) { throw 'key.txt is missing or too short. Run Install again.' }
+$script:Pending = $null   # @{ Kind='shutdown'|'restart'; At=[datetime] }
+
+function Log($t) {
+  $f = Join-Path $Dir 'log.txt'
+  if ((Test-Path $f) -and (Get-Item $f).Length -gt 500kb) { Clear-Content $f }
+  Add-Content $f ("{0:yyyy-MM-dd HH:mm:ss}  {1}" -f (Get-Date), $t)
+}
+$Win = @'
+using System; using System.Runtime.InteropServices;
+namespace PCR {
+  [StructLayout(LayoutKind.Sequential)] public struct MI { public int dx, dy; public uint data, flags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Sequential)] public struct KI { public ushort vk, scan; public uint flags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Explicit)] public struct U { [FieldOffset(0)] public MI m; [FieldOffset(0)] public KI k; }
+  [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public U u; }
+  public static class In {
+    [DllImport("user32.dll", SetLastError=true)] static extern uint SendInput(uint n, INPUT[] i, int size);
+    static void Go(params INPUT[] a) { SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))); }
+    static INPUT Ms(uint f, int x, int y, int d) { INPUT i = new INPUT(); i.type = 0; i.u.m.dx = x; i.u.m.dy = y; i.u.m.data = unchecked((uint)d); i.u.m.flags = f; return i; }
+    static INPUT Kb(ushort v, ushort s, uint f) { INPUT i = new INPUT(); i.type = 1; i.u.k.vk = v; i.u.k.scan = s; i.u.k.flags = f; return i; }
+    public static void Move(int x, int y) { Go(Ms(1, x, y, 0)); }
+    public static void Scroll(int d) { Go(Ms(0x800, 0, 0, d)); }
+    public static void Click(bool right) { if (right) Go(Ms(8,0,0,0), Ms(16,0,0,0)); else Go(Ms(2,0,0,0), Ms(4,0,0,0)); }
+    public static void Key(ushort v) { uint e = (v >= 0x21 && v <= 0x28) ? 1u : 0u; Go(Kb(v,0,e), Kb(v,0,e|2)); }
+    public static void Text(string s) { foreach (char c in s) Go(Kb(0,c,4), Kb(0,c,6)); }
+  }
+  [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown), ComImport] interface IVol {
+    [PreserveSig] int a(); [PreserveSig] int b(); [PreserveSig] int c(); [PreserveSig] int d();
+    [PreserveSig] int Set(float v, ref Guid g); [PreserveSig] int e(); [PreserveSig] int Get(out float v);
+    [PreserveSig] int f(); [PreserveSig] int g(); [PreserveSig] int h(); [PreserveSig] int i();
+    [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, ref Guid g); [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool m); }
+  [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown), ComImport] interface IDev {
+    [PreserveSig] int Activate(ref Guid id, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
+  [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown), ComImport] interface IEnum {
+    [PreserveSig] int a(); [PreserveSig] int Default(int flow, int role, out IDev d); }
+  [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class EnumObj { }
+  public static class Vol {
+    static IVol V() { IDev d; ((IEnum)(object)new EnumObj()).Default(0, 1, out d); Guid g = typeof(IVol).GUID; object o; d.Activate(ref g, 23, IntPtr.Zero, out o); return (IVol)o; }
+    public static int Get() { float f; V().Get(out f); return (int)Math.Round(f * 100); }
+    public static bool Muted() { bool m; V().GetMute(out m); return m; }
+    public static void Set(int p) { Guid g = Guid.Empty; IVol v = V(); v.Set(Math.Max(0, Math.Min(100, p)) / 100f, ref g); v.SetMute(false, ref g); }
+  }
+}
+'@
+$script:TestVol = 40
+if (-not $Test) {
+  Add-Type -AssemblyName System.Windows.Forms
+  Add-Type -TypeDefinition $Win
+  Add-Type -Namespace PCR -Name Native -MemberDefinition @'
+[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
+[DllImport("user32.dll")] public static extern bool LockWorkStation();
+'@
+}
+function Press-Key([byte]$k, [int]$times = 1) {
+  for ($i = 0; $i -lt $times; $i++) {
+    [PCR.Native]::keybd_event($k, 0, 1, [UIntPtr]::Zero)
+    [PCR.Native]::keybd_event($k, 0, 3, [UIntPtr]::Zero)
+  }
+}
+function Get-Vol {
+  if ($Test) { return $script:TestVol }
+  try { return [PCR.Vol]::Get() } catch { return $null }
+}
+# ---- Done for the night: ask every window to close, then shut down only if they all did.
+$script:Night = $null; $script:NightMsg = ''
+function Get-OpenApps {
+  if ($Test) { return @(if (Test-Path (Join-Path $Dir 'fake-open.txt')) { Get-Content (Join-Path $Dir 'fake-open.txt') }) }
+  $skip = 'explorer','TextInputHost','ShellExperienceHost','SearchHost','StartMenuExperienceHost','LockApp'
+  @(Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -and $_.Id -ne $PID -and $skip -notcontains $_.ProcessName })
+}
+function App-Label($p) { if ($p -is [string]) { $p } elseif ($p.Description) { $p.Description } else { $p.ProcessName } }
+function Start-Night {
+  $script:NightMsg = 'Closing your apps...'
+  $script:Night = (Get-Date).AddSeconds($(if ($Test) { 4 } else { 40 }))
+  foreach ($p in @(Get-OpenApps)) { if ($p -isnot [string]) { try { [void]$p.CloseMainWindow() } catch {} } }
+  Log 'done for the night started'
+}
+$script:NextNight = Get-Date
+function Run-Night {
+  if (-not $script:Night -or (Get-Date) -lt $script:NextNight) { return }
+  $script:NextNight = (Get-Date).AddSeconds(1)
+  $left = @(Get-OpenApps)
+  if ($left.Count -eq 0) {
+    $script:Night = $null; $script:NightMsg = ''
+    $script:Pending = @{ Kind='shutdown'; At=(Get-Date).AddSeconds(15) }
+  } elseif ((Get-Date) -gt $script:Night) {
+    $script:Night = $null
+    $script:NightMsg = 'Not shut down. Still open, maybe with unsaved work: ' + (@($left | ForEach-Object { App-Label $_ } | Select-Object -Unique) -join ', ')
+    Log $script:NightMsg
+  }
+}
+# ---- Notice when a browser download finishes.
+$script:Downloads = 0; $script:Temps = @(); $script:NextDl = Get-Date
+$DlDir = if ($Test) { Join-Path $Dir 'dl' } else {
+  try { (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders').'{374DE290-123F-4565-9164-39C4925E467B}' } catch { $null } }
+if (-not $DlDir) { $DlDir = Join-Path $HOME 'Downloads' }
+function Watch-Downloads {
+  if ((Get-Date) -lt $script:NextDl) { return }
+  $script:NextDl = (Get-Date).AddSeconds(3)
+  $all = @(Get-ChildItem $DlDir -File -ErrorAction SilentlyContinue)
+  $now = @($all | Where-Object { $_.Extension -in '.crdownload','.part','.opdownload' } | ForEach-Object { $_.Name })
+  $gone = @($script:Temps | Where-Object { $now -notcontains $_ })
+  if ($gone.Count -and @($all | Where-Object { $_.Extension -notin '.crdownload','.part','.opdownload' -and $_.Length -gt 0 -and $_.LastWriteTime -gt (Get-Date).AddSeconds(-20) }).Count) { $script:Downloads++ }
+  $script:Temps = $now
+}
+# ---- Trackpad and keyboard. Off until a PIN is set on this PC.
+$script:Token = ''; $script:TokenUntil = Get-Date; $script:Fails = 0; $script:LockedUntil = Get-Date; $script:LastInput = (Get-Date).AddDays(-1)
+$PinFile = Join-Path $Dir 'pin.txt'
+function Unlock([string]$pin) {
+  if (-not (Test-Path $PinFile)) { return @{ error='Set a trackpad PIN on your PC first.' } }
+  if ((Get-Date) -lt $script:LockedUntil) { return @{ error='Too many wrong tries. Wait 5 minutes.' } }
+  $salt, $want = (Get-Content $PinFile -Raw).Trim() -split ':'
+  $d = New-Object Security.Cryptography.Rfc2898DeriveBytes $pin, ([Convert]::FromBase64String($salt)), 60000
+  if ([Convert]::ToBase64String($d.GetBytes(32)) -cne $want) {
+    $script:Fails++
+    if ($script:Fails -ge 5) { $script:Fails = 0; $script:LockedUntil = (Get-Date).AddMinutes(5) }
+    return @{ error='Wrong PIN.' }
+  }
+  $script:Fails = 0
+  $b = New-Object byte[] 24; $r = [Security.Cryptography.RandomNumberGenerator]::Create(); $r.GetBytes($b); $r.Dispose()
+  $script:Token = [Convert]::ToBase64String($b); $script:TokenUntil = (Get-Date).AddMinutes(30)
+  return @{ token=$script:Token }
+}
+$Keys = @{ enter=0x0D; back=0x08; esc=0x1B; tab=0x09; space=0x20; left=0x25; up=0x26; right=0x27; down=0x28 }
+function Clamp($v, $m) { [int][Math]::Max(-$m, [Math]::Min($m, [double]$v)) }
+function Do-Input($events) {
+  $script:LastInput = Get-Date; $script:TokenUntil = (Get-Date).AddMinutes(30)
+  foreach ($e in @($events | Select-Object -First 40)) {
+    if ($Test) { Log "TEST input $($e.t)"; continue }
+    switch ([string]$e.t) {
+      'm' { [PCR.In]::Move((Clamp $e.x 2000), (Clamp $e.y 2000)) }
+      's' { [PCR.In]::Scroll((Clamp $e.y 1200)) }
+      'c' { [PCR.In]::Click(([string]$e.b -eq 'r')) }
+      'k' { if ($Keys.ContainsKey([string]$e.k)) { [PCR.In]::Key($Keys[[string]$e.k]) } }
+      'w' { $t = [string]$e.w; if ($t.Length -gt 500) { $t = $t.Substring(0, 500) }; [PCR.In]::Text(($t -replace '[\x00-\x1f]', ' ')) }
+    }
+  }
+}
+function Read-List($file, $prop) {
+  $p = Join-Path $Dir $file
+  if (-not (Test-Path $p)) { return }
+  $j = Get-Content $p -Raw -Encoding UTF8 | ConvertFrom-Json
+  foreach ($x in $j.$prop) { if ($x) { $x } }
+}
+function Save-Groups($groups) {
+  $json = ConvertTo-Json -InputObject @{ groups = [object[]]$groups } -Depth 6
+  $p = Join-Path $Dir 'groups.json'
+  [IO.File]::WriteAllText($p, $json, (New-Object Text.UTF8Encoding $false))
+}
+function Open-Item($a) {
+  if ($Test) { Log "TEST open $($a.name)"; return }
+  if ($a.type -eq 'web') {
+    if ($a.target -notmatch '^https?://') { throw 'Not a web address' }
+    Start-Process $a.target
+  } else {
+    Start-Process explorer.exe ('"shell:AppsFolder\' + $a.target + '"')
+  }
+}
+function Do-Action($name) {
+  switch ($name) {
+    'shutdown' { $script:Pending = @{ Kind='shutdown'; At=(Get-Date).AddSeconds(15) } }
+    'restart'  { $script:Pending = @{ Kind='restart';  At=(Get-Date).AddSeconds(15) } }
+    'night'    { Start-Night }
+    'cancel'   { $script:Pending = $null; $script:Night = $null; $script:NightMsg = '' }
+    'lock'     { if (-not $Test) { [void][PCR.Native]::LockWorkStation() } }
+    'sleep'    { $script:Pending = @{ Kind='sleep'; At=(Get-Date).AddSeconds(2) } }
+    'volup'    { if (-not $Test) { Press-Key 0xAF 3 } }
+    'voldown'  { if (-not $Test) { Press-Key 0xAE 3 } }
+    'mute'     { if (-not $Test) { Press-Key 0xAD } }
+    'playpause'{ if (-not $Test) { Press-Key 0xB3 } }
+    default    { return $false }
+  }
+  Log "action $name"
+  return $true
+}
+function Run-Pending {
+  if (-not $script:Pending -or (Get-Date) -lt $script:Pending.At) { return }
+  $k = $script:Pending.Kind; $script:Pending = $null
+  Log "running $k"
+  if ($Test) { return }
+  # /t 0 without /f: Windows still warns about unsaved work instead of killing apps.
+  if ($k -eq 'shutdown') { shutdown.exe /s /t 0 }
+  if ($k -eq 'restart')  { shutdown.exe /r /t 0 }
+  if ($k -eq 'sleep')    { [void][Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false) }
+}
+function Send($s, [int]$code, $type, [string]$body) {
+  $b = [Text.Encoding]::UTF8.GetBytes($body)
+  $h = "HTTP/1.1 $code X`r`nContent-Type: $type; charset=utf-8`r`nContent-Length: $($b.Length)`r`n" +
+       "Cache-Control: no-store`r`nX-Frame-Options: DENY`r`nReferrer-Policy: no-referrer`r`nConnection: close`r`n`r`n"
+  $hb = [Text.Encoding]::ASCII.GetBytes($h)
+  $s.Write($hb, 0, $hb.Length); $s.Write($b, 0, $b.Length); $s.Flush()
+}
+function Send-Json($s, $code, $obj) { Send $s $code 'application/json' (ConvertTo-Json -InputObject $obj -Depth 6 -Compress) }
+
+function Handle($client) {
+  $s = $client.GetStream(); $s.ReadTimeout = 2000; $s.WriteTimeout = 3000
+  $ms = New-Object IO.MemoryStream; $buf = New-Object byte[] 4096; $end = -1
+  while ($end -lt 0) {
+    $n = $s.Read($buf, 0, $buf.Length); if ($n -le 0) { return }
+    $ms.Write($buf, 0, $n)
+    $txt = [Text.Encoding]::ASCII.GetString($ms.ToArray())
+    $end = $txt.IndexOf("`r`n`r`n")
+    if ($end -lt 0 -and $ms.Length -gt 16384) { return }
+  }
+  $lines = $txt.Substring(0, $end) -split "`r`n"
+  $method, $path, $null = $lines[0] -split ' '
+  $path = ($path -split '\?')[0]
+  $hd = @{}
+  foreach ($l in $lines[1..($lines.Length)]) { if ($l -match '^([^:]+):\s*(.*)$') { $hd[$Matches[1].ToLower()] = $Matches[2] } }
+  $len = 0; [void][int]::TryParse([string]$hd['content-length'], [ref]$len)
+  if ($len -lt 0 -or $len -gt 65536) { Send-Json $s 413 @{ error='Too big' }; return }
+  while ($ms.Length -lt $end + 4 + $len) {
+    $n = $s.Read($buf, 0, $buf.Length); if ($n -le 0) { return }; $ms.Write($buf, 0, $n)
+  }
+  if ($method -eq 'GET' -and $path -eq '/') {
+    Send $s 200 'text/html' ([IO.File]::ReadAllText((Join-Path $Dir 'page.html'))); return
+  }
+  if ($method -eq 'GET' -and $path -eq '/icon.png') {
+    $b = [IO.File]::ReadAllBytes((Join-Path $Dir 'icon.png'))
+    $hb = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 X`r`nContent-Type: image/png`r`nContent-Length: $($b.Length)`r`nConnection: close`r`n`r`n")
+    $s.Write($hb, 0, $hb.Length); $s.Write($b, 0, $b.Length); $s.Flush(); return
+  }
+  if (-not $path.StartsWith('/api/')) { Send-Json $s 404 @{ error='Not found' }; return }
+  if ([string]$hd['x-key'] -cne $Key) { Send-Json $s 401 @{ error='Wrong key' }; return }
+
+  $body = $null
+  if ($len -gt 0) {
+    try { $body = [Text.Encoding]::UTF8.GetString($ms.ToArray(), $end + 4, $len) | ConvertFrom-Json }
+    catch { Send-Json $s 400 @{ error='Bad request' }; return }
+  }
+  $apps = @(Read-List 'apps.json' 'apps')
+
+  if ($method -eq 'GET' -and $path -eq '/api/status') {
+    $p = $null
+    if ($script:Pending) { $p = @{ kind=$script:Pending.Kind; seconds=[int][Math]::Max(0, ($script:Pending.At - (Get-Date)).TotalSeconds) } }
+    Send-Json $s 200 @{
+      name = [Environment]::MachineName; pending = $p; volume = (Get-Vol); night = @{ busy=[bool]$script:Night; text=$script:NightMsg }
+      downloads = $script:Downloads; pin = (Test-Path $PinFile)
+      apps = [object[]]@($apps | ForEach-Object { @{ id=$_.id; name=$_.name } })
+      groups = [object[]]@(Read-List 'groups.json' 'groups' | ForEach-Object { @{ id=$_.id; name=$_.name; apps=[object[]]@($_.apps) } })
+    }; return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/action') {
+    if (Do-Action ([string]$body.action)) { Send-Json $s 200 @{ ok=$true } } else { Send-Json $s 400 @{ error='Unknown action' } }
+    return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/volume') {
+    $v = Clamp $body.level 100; if ($v -lt 0) { $v = 0 }
+    if ($Test) { $script:TestVol = $v } else { [PCR.Vol]::Set($v) }
+    Send-Json $s 200 @{ ok=$true }; return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/unlock') {
+    $r = Unlock ([string]$body.pin); Send-Json $s $(if ($r.error) { 400 } else { 200 }) $r; return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/input') {
+    if (-not $script:Token -or [string]$body.token -cne $script:Token -or (Get-Date) -gt $script:TokenUntil) { Send-Json $s 400 @{ error='Enter your PIN again.' }; return }
+    Do-Input $body.ev; Send-Json $s 200 @{ ok=$true }; return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/launch') {
+    $opened = @(); $failed = @()
+    foreach ($id in @($body.apps | Select-Object -Unique -First 20)) {
+      $a = $apps | Where-Object { $_.id -ceq $id } | Select-Object -First 1
+      if (-not $a) { $failed += 'An app not on the approved list'; continue }
+      try { Open-Item $a; Log "opened $($a.name)"; $opened += $a.name } catch { Log "failed $($a.name): $_"; $failed += $a.name }
+    }
+    Send-Json $s 200 @{ opened=[object[]]$opened; failed=[object[]]$failed }; return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/groups') {
+    $ok = @($apps | ForEach-Object { $_.id }); $out = @()
+    foreach ($g in @($body.groups | Select-Object -First 30)) {
+      if (-not $g) { continue }
+      $nm = ([string]$g.name).Trim(); if (-not $nm) { continue }
+      if ($nm.Length -gt 40) { $nm = $nm.Substring(0, 40) }
+      $out += @{ id=[guid]::NewGuid().ToString('N'); name=$nm; apps=[object[]]@($g.apps | Where-Object { $ok -ccontains $_ }) }
+    }
+    Save-Groups $out; Send-Json $s 200 @{ ok=$true }; return
+  }
+  Send-Json $s 404 @{ error='Not found' }
+}
+
+$listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Any), $Port
+try { $listener.Start() } catch { Log "Could not start (already running?): $_"; exit 1 }
+Log "started on port $Port"
+$waiting = New-Object Collections.ArrayList
+while ($true) {
+  try {
+    while ($listener.Pending() -and $waiting.Count -lt 50) { [void]$waiting.Add(@{ C=$listener.AcceptTcpClient(); T=Get-Date }) }
+    foreach ($w in @($waiting)) {
+      # Browsers open spare idle connections; only read ones that have sent something.
+      if ($w.C.Available -gt 0) {
+        $waiting.Remove($w); try { Handle $w.C } catch { Log "request error: $_" } finally { $w.C.Close() }
+      } elseif (((Get-Date) - $w.T).TotalSeconds -gt 10) { $waiting.Remove($w); $w.C.Close() }
+    }
+    Run-Night; Run-Pending; Watch-Downloads
+  } catch { Log "loop error: $_" }
+  Start-Sleep -Milliseconds $(if (((Get-Date) - $script:LastInput).TotalSeconds -lt 3) { 5 } else { 60 })
+}

@@ -1,0 +1,12 @@
+# Private keys and personal settings. Never commit these.
+config.json
+config.json.tmp
+key.txt
+pin.txt
+pair.html
+apps.json
+groups.json
+My PC info.txt
+log.txt
+__pycache__/
+*.zip
