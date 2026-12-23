@@ -6,6 +6,11 @@ Control a Windows PC from your phone: open apps, change the volume, use a trackp
 
 > **Early version.** Opening apps works on a real PC. The other features have mostly been tested against a simulated one, so expect some rough edges.
 
+<p>
+  <img src="docs/remote.png" width="260" alt="PC Remote main page with launch buttons, apps and volume">
+  <img src="docs/trackpad.png" width="260" alt="PC Remote trackpad and keyboard">
+</p>
+
 ## What it does
 
 **Main PC (Windows)**
@@ -71,3 +76,7 @@ If you use the ufw firewall, also remove its rules for port 8770.
 ## Credits
 
 QR codes use [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) by Kazuhiko Arase, under the MIT license.
+
+## Licence
+
+[MIT](LICENSE)
