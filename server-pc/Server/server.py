@@ -1185,8 +1185,13 @@ class H(http.server.BaseHTTPRequestHandler):
                 if not TEST: threading.Timer(1, lambda: subprocess.run(['sudo', '-n', '/usr/bin/systemctl', 'reboot'])).start()
             else: return self.out(404, {'error': 'Not found'})
             self.out(200, r)
-        except (Offline, Refused, ValueError, TypeError, AttributeError) as e:
+        except (Offline, Refused, ValueError) as e:
             self.out(400, {'error': str(e) or 'Bad request'})
+        except (BrokenPipeError, ConnectionError, TimeoutError): pass  # the phone went away
+        except Exception as e:
+            print(f'Problem with {self.path}: {type(e).__name__}: {e}', flush=True)
+            try: self.out(400, {'error': 'That request did not make sense.' if isinstance(e, (TypeError, AttributeError, KeyError, RecursionError)) else 'Something went wrong on the server.'})
+            except OSError: pass
 
 if __name__ == '__main__' and '--desktop' in sys.argv: desktop()
 elif __name__ == '__main__':

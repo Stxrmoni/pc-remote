@@ -455,8 +455,9 @@ function Handle($client) {
     Send-Json $s 200 @{ ok=$true }; return
   }
   if ($method -eq 'POST' -and $path -eq '/api/volume') {
-    $v = Clamp $body.level 100; if ($v -lt 0) { $v = 0 }
-    if ($Test) { $script:TestVol = $v } else { [PCR.Vol]::Set($v) }
+    $n = 0.0; if ($null -eq $body.level -or -not [double]::TryParse([string]$body.level, [ref]$n)) { Send-Json $s 400 @{ error='Which volume?' }; return }
+    $v = Clamp $n 100; if ($v -lt 0) { $v = 0 }
+    if ($Test) { $script:TestVol = $v } else { try { [PCR.Vol]::Set($v) } catch { Send-Json $s 400 @{ error='That PC has no speakers or headphones connected.' }; return } }
     Send-Json $s 200 @{ ok=$true }; return
   }
   if ($method -eq 'POST' -and $path -eq '/api/unlock') {
@@ -521,7 +522,7 @@ while ($true) {
     foreach ($w in @($waiting)) {
       # Browsers open spare idle connections; only read ones that have sent something.
       if ($w.C.Available -gt 0) {
-        $waiting.Remove($w); try { Handle $w.C } catch { Log "request error: $_" } finally { $w.C.Close() }
+        $waiting.Remove($w); try { Handle $w.C } catch { Log "request error: $_"; try { Send-Json $w.C.GetStream() 500 @{ error='Something went wrong on that PC.' } } catch {} } finally { $w.C.Close() }
       } elseif (((Get-Date) - $w.T).TotalSeconds -gt 10) { $waiting.Remove($w); $w.C.Close() }
     }
     if (-not $Test) { [PCR.In]::LetGo() }
