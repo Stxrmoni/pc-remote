@@ -53,7 +53,17 @@ To use it away from home, install [Tailscale](https://tailscale.com) on the serv
 
 Waking from fully off usually needs an ethernet cable, Wake-on-LAN turned on in the BIOS and Fast Startup turned off. **2 - Install** can handle the Windows settings.
 
+## Hey Siri
+
+With the server set up, make an iPhone shortcut with these steps: **Dictate Text**, **Get Contents of URL**, **Get Dictionary Value** (`say`) and **Speak Text**. In PC Remote, **Settings > Hey Siri setup** has the address and key. Use method POST, a header named `X-Key` with your key, and a JSON body with a text field named `text` set to the dictated text.
+
+## Updates
+
+PC Remote checks this repo and shows a button when there's a new version. Nothing installs until you tap **Update**. Each file is checked against the published list, and the previous version comes back if the new one won't start. If you fork this, change the update address in `helper.ps1` and `server.py`.
+
 ## Security
+
+- **Updates run code from this GitHub repo on your PCs.** Only use the Update button if you trust it.
 
 - **Never open its ports on your router.** It is made for a home network or Tailscale.
 - Every request needs a random key made on your PC. Anyone with your phone link can use the remote, so keep it private.

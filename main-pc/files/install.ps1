@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $Dir = Join-Path $env:LOCALAPPDATA 'PCRemote'
 New-Item -ItemType Directory -Force $Dir | Out-Null
-foreach ($n in 'helper.ps1','page.html','icon.png','pair-template.html') {
+foreach ($n in 'helper.ps1','page.html','icon.png','pair-template.html','addapps.ps1','games.ps1','pair.ps1','pin.ps1','restart.ps1','version.txt') {
   Copy-Item (Join-Path $PSScriptRoot $n) $Dir -Force
   Unblock-File (Join-Path $Dir $n)
 }

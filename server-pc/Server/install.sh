@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 command -v python3 >/dev/null || sudo apt-get install -y python3
 APP="$HOME/pc-remote"; mkdir -p "$APP"; chmod 700 "$APP"
 sudo systemctl stop pc-remote 2>/dev/null || true
-cp server.py page.html icon.png "$APP/"
+cp run.py server.py page.html icon.png version.txt "$APP/"; rm -f "$APP/update-pending" "$APP/update-failed"
 if [ -f "$APP/config.json" ]; then echo "Keeping your existing settings."; else install -m 600 config.json "$APP/config.json"; fi
 HAVE=$(python3 -c 'import json,sys;print("yes" if (json.load(open(sys.argv[1])).get("ai") or {}).get("on") else "")' "$APP/config.json")
 if [ -n "$HAVE" ]; then read -rp "The AI is already set up. Change it? (y/n) " A
@@ -33,7 +33,7 @@ After=network-online.target
 Wants=network-online.target
 [Service]
 User=$USER
-ExecStart=/usr/bin/python3 "$APP/server.py"
+ExecStart=/usr/bin/python3 "$APP/run.py"
 Restart=always
 RestartSec=3
 [Install]

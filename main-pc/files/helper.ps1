@@ -6,6 +6,11 @@ $Dir  = $PSScriptRoot
 $Test = [bool]$env:PCREMOTE_TEST
 $Key  = (Get-Content (Join-Path $Dir 'key.txt') -Raw).Trim()
 if ($Key.Length -lt 32) { throw 'key.txt is missing or too short. Run Install again.' }
+$Version = 0; try { $Version = [int](Get-Content (Join-Path $Dir 'version.txt') -Raw) } catch {}
+$UpdateUrl = 'https://raw.githubusercontent.com/Stxrmoni/pc-remote/main'
+if ($Test -and $env:PCREMOTE_UPDATE_URL) { $UpdateUrl = $env:PCREMOTE_UPDATE_URL }
+$Updatable = 'helper.ps1','page.html','icon.png','addapps.ps1','games.ps1','pair.ps1','pair-template.html','pin.ps1','version.txt'
+$script:Latest = $null; $script:LatestAt = (Get-Date).AddDays(-1); $script:RestartFor = $null
 $script:Pending = $null   # @{ Kind='shutdown'|'restart'; At=[datetime] }
 
 function Log($t) {
@@ -63,6 +68,46 @@ function Press-Key([byte]$k, [int]$times = 1) {
     [PCR.Native]::keybd_event($k, 0, 1, [UIntPtr]::Zero)
     [PCR.Native]::keybd_event($k, 0, 3, [UIntPtr]::Zero)
   }
+}
+# ---- Updates: only from the fixed GitHub address above, only when asked, and only if every file matches its listed hash.
+function Get-Bytes($path) {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  $r = [Net.WebRequest]::Create("$UpdateUrl/$path"); $r.Timeout = 8000; $r.ReadWriteTimeout = 8000
+  $w = $r.GetResponse()
+  try { $m = New-Object IO.MemoryStream; $w.GetResponseStream().CopyTo($m); return ,$m.ToArray() } finally { $w.Close() }
+}
+function Get-Latest([bool]$Fresh) {
+  if ($Fresh -or -not $script:Latest -or ((Get-Date) - $script:LatestAt).TotalHours -gt 1) {
+    $script:Latest = [Text.Encoding]::UTF8.GetString((Get-Bytes 'version.json')) | ConvertFrom-Json; $script:LatestAt = Get-Date
+  }
+  $script:Latest
+}
+function Get-Update {
+  $l = Get-Latest $true
+  if ([int]$l.version -le $Version) { return $false }
+  $tmp = Join-Path $Dir 'incoming'; $back = Join-Path $Dir 'previous'
+  foreach ($d in $tmp, $back) { if (Test-Path $d) { Remove-Item $d -Recurse -Force }; [void](New-Item -ItemType Directory $d) }
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $names = @($l.main.PSObject.Properties | ForEach-Object { $_.Name })
+  if ($names -notcontains 'helper.ps1' -or $names -notcontains 'version.txt') { throw 'The update is incomplete.' }
+  foreach ($n in $names) {
+    if ($Updatable -cnotcontains $n) { throw "Unexpected file in update: $n" }
+    $b = Get-Bytes "main-pc/files/$n"
+    if (([BitConverter]::ToString($sha.ComputeHash($b)) -replace '-', '') -ne $l.main.$n) { throw 'The update is still being published. Try again in 5 minutes.' }
+    [IO.File]::WriteAllBytes((Join-Path $tmp $n), $b)
+  }
+  foreach ($n in $names) { $c = Join-Path $Dir $n; if (Test-Path $c) { Copy-Item $c $back } }
+  Copy-Item (Join-Path $tmp '*') $Dir -Force
+  $script:RestartFor = [string]$l.version
+  return $true
+}
+function Run-Restart {
+  if (-not $script:RestartFor) { return }
+  Log "updating to version $($script:RestartFor)"
+  $a = @{ FilePath=(Get-Process -Id $PID).Path; ArgumentList="-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $Dir 'restart.ps1')`" -OldPid $PID -Version $($script:RestartFor) -Port $Port" }
+  if (-not $Test) { $a.WindowStyle = 'Hidden' }
+  $script:RestartFor = $null
+  Start-Process @a
 }
 function Get-Vol {
   if ($Test) { return $script:TestVol }
@@ -247,6 +292,7 @@ function Handle($client) {
     if ($script:Pending) { $p = @{ kind=$script:Pending.Kind; seconds=[int][Math]::Max(0, ($script:Pending.At - (Get-Date)).TotalSeconds) } }
     Send-Json $s 200 @{
       name = [Environment]::MachineName; pending = $p; volume = (Get-Vol); night = @{ busy=[bool]$script:Night; text=$script:NightMsg }
+      version = $Version; updateFailed = $(try { [int](Get-Content (Join-Path $Dir 'update-failed.txt') -Raw -ErrorAction Stop) } catch { 0 })
       downloads = $script:Downloads; pin = (Test-Path $PinFile)
       apps = [object[]]@($apps | ForEach-Object { @{ id=$_.id; name=$_.name } })
       groups = [object[]]@(Read-List 'groups.json' 'groups' | ForEach-Object { @{ id=$_.id; name=$_.name; apps=[object[]]@($_.apps) } })
@@ -254,6 +300,16 @@ function Handle($client) {
   }
   if ($method -eq 'POST' -and $path -eq '/api/action') {
     if (Do-Action ([string]$body.action)) { Send-Json $s 200 @{ ok=$true } } else { Send-Json $s 400 @{ error='Unknown action' } }
+    return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/updatecheck') {
+    try { $l = Get-Latest ([bool]$body.fresh); Send-Json $s 200 @{ current=$Version; latest=[int]$l.version; available=([int]$l.version -gt $Version); notes=[object[]]@($l.notes) } }
+    catch { Send-Json $s 400 @{ error='Could not check for updates.' } }
+    return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/update') {
+    try { $did = Get-Update; Send-Json $s 200 @{ say=$(if ($did) { 'Updating. This takes about 20 seconds.' } else { 'Already up to date.' }) } }
+    catch { Log "update failed: $_"; Send-Json $s 400 @{ error="Update failed: $($_.Exception.Message)" } }
     return
   }
   if ($method -eq 'POST' -and $path -eq '/api/volume') {
@@ -303,7 +359,7 @@ while ($true) {
         $waiting.Remove($w); try { Handle $w.C } catch { Log "request error: $_" } finally { $w.C.Close() }
       } elseif (((Get-Date) - $w.T).TotalSeconds -gt 10) { $waiting.Remove($w); $w.C.Close() }
     }
-    Run-Night; Run-Pending; Watch-Downloads
+    Run-Restart; Run-Night; Run-Pending; Watch-Downloads
   } catch { Log "loop error: $_" }
   Start-Sleep -Milliseconds $(if (((Get-Date) - $script:LastInput).TotalSeconds -lt 3) { 5 } else { 60 })
 }

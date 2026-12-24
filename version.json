@@ -1,0 +1,25 @@
+{
+ "version": 1,
+ "notes": [
+  "Update PC Remote from your phone",
+  "Hey Siri setup",
+  "Start games and open Discord channels"
+ ],
+ "main": {
+  "helper.ps1": "94c9d67f9c1f5e127237ee46af8efffb44e3876abfdd8f637677671e288eca4a",
+  "page.html": "ca601b5d318581edce91d01c33b8440f2adf24a49fd381c3af182637d95acbb2",
+  "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
+  "addapps.ps1": "d6d91cd94aa2bb9256e0ffa1b14519060c1f9eaff6682bdd268f6301f237f752",
+  "games.ps1": "61d87b139208c30e5a9e95efb8aa35a481f5567d5415657a55d6da734b386913",
+  "pair.ps1": "f12af7e628ec0b2242abac98a32f20437d234c5d4c67c5eeb442dec92d58707e",
+  "pair-template.html": "7edcb06b94adc53ae34e459d44dd12a54bb155969880e65e3a2b66167ee0bea4",
+  "pin.ps1": "c257ba757e2cbe3ee4a2b8ee56d36ffc82e480ae8b0489052066cc0215b596b3",
+  "version.txt": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865"
+ },
+ "server": {
+  "server.py": "545932a33f0083e1136365cf3dbf620dfd160695fa5e5af0367d01101b5a06fb",
+  "page.html": "ca601b5d318581edce91d01c33b8440f2adf24a49fd381c3af182637d95acbb2",
+  "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
+  "version.txt": "4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865"
+ }
+}

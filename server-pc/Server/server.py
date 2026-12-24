@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """PC Remote server. Wakes the main PC, passes button presses to its helper, looks after this PC. Standard library only."""
-import http.server, ipaddress, json, os, re, secrets, shutil, socket, subprocess, threading, time, urllib.error, urllib.request, hmac
+import hashlib, http.server, ipaddress, json, os, re, secrets, shutil, socket, subprocess, threading, time, urllib.error, urllib.request, hmac
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 CFG = os.path.join(DIR, 'config.json')
@@ -24,6 +24,62 @@ def save():
 
 class Offline(Exception): pass
 class Refused(Exception): pass
+
+UPDATE_URL = os.environ.get('PCREMOTE_UPDATE_URL', 'https://raw.githubusercontent.com/Stxrmoni/pc-remote/main')
+UPDATABLE = {'server.py', 'page.html', 'icon.png', 'version.txt'}
+latest = {'at': 0, 'data': None}
+def number(name):
+    try: return int(open(os.path.join(DIR, name)).read())
+    except (OSError, ValueError): return 0
+VERSION = number('version.txt')
+
+def fetch(path):
+    with urllib.request.urlopen(f'{UPDATE_URL}/{path}', timeout=10) as r: return r.read(5_000_000)
+
+def check(fresh=False):
+    if fresh or not latest['data'] or time.time() - latest['at'] > 3600:
+        try: latest.update(data=json.loads(fetch('version.json')), at=time.time())
+        except (OSError, ValueError): raise ValueError('Could not check for updates.')
+    return latest['data']
+
+def update_info(fresh=False):
+    l, main = check(fresh), (seen['data'] or {}).get('version')
+    old = l['version'] > VERSION or (main is not None and l['version'] > main and cfg.get('approved') != l['version'])
+    return {'current': VERSION, 'latest': l['version'], 'available': old, 'notes': l.get('notes', [])}
+
+def update():
+    """Only from the fixed GitHub address, only when asked, and only if every file matches its listed hash."""
+    l = check(True); v = l['version']
+    if v > VERSION:
+        files = {}
+        if not {'server.py', 'version.txt'} <= set(l['server']) <= UPDATABLE: raise ValueError('Unexpected files in the update.')
+        for n, h in l['server'].items():
+            try: files[n] = fetch('server-pc/Server/' + n)
+            except OSError: raise ValueError('The download failed. Nothing was changed.')
+            if hashlib.sha256(files[n]).hexdigest() != h.lower(): raise ValueError('The update is still being published. Try again in 5 minutes.')
+        compile(files['server.py'], 'server.py', 'exec')
+        back = os.path.join(DIR, 'previous'); shutil.rmtree(back, ignore_errors=True); os.mkdir(back)
+        for n in files:
+            p = os.path.join(DIR, n)
+            if os.path.exists(p): shutil.copy2(p, back)
+        for n, b in files.items():
+            with open(os.path.join(DIR, n + '.new'), 'wb') as f: f.write(b)
+        for n in files: os.replace(os.path.join(DIR, n + '.new'), os.path.join(DIR, n))
+        with open(os.path.join(DIR, 'update-pending'), 'w') as f: f.write(str(v))
+    cfg['approved'] = v; save()
+    if v > VERSION: threading.Timer(1.5, lambda: os._exit(0)).start()
+    main = (seen['data'] or {}).get('version')
+    if v <= VERSION and (main is None or main >= v): return 'Already up to date.' if main is not None else 'The server is up to date. Your main PC will update when it is next on.'
+    return 'Updating. This takes about a minute.' if main is not None else 'Updating the server. Your main PC will update when it is next on.'
+
+tried = {'at': 0}
+def update_main(d):
+    """After you approve an update, pass it on to the main PC once it is on."""
+    v = cfg.get('approved', 0)
+    if not v or v > VERSION or d.get('version') is None or d['version'] >= v or d.get('updateFailed') == v or time.time() - tried['at'] < 300: return
+    tried['at'] = time.time()
+    try: helper('update', {}, timeout=60)
+    except (Offline, Refused, ValueError): pass
 
 def helper(path, body=None, timeout=3):
     """Call the main PC helper. If its address changed, look it up by name."""
@@ -96,6 +152,7 @@ def poll():
                 seen.update(at=time.time(), data=d)
                 if [d['apps'], d['groups']] != [cfg.get('apps'), cfg.get('groups')]:
                     cfg['apps'], cfg['groups'] = d['apps'], d['groups']; save()
+            update_main(d)
             if n % 30 == 0: learn_mac()
             n += 1
         except (Offline, Refused, ValueError, KeyError):
@@ -289,7 +346,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if not self.ok(): return
         if p != '/api/status': return self.out(404, {'error': 'Not found'})
         d = seen['data'] or {}
-        self.out(200, {'name': cfg.get('main_name') or 'Main PC', 'online': bool(d), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': cfg.get('apps', []), 'groups': cfg.get('groups', []),
+        self.out(200, {'name': cfg.get('main_name') or 'Main PC', 'online': bool(d), 'version': VERSION, 'main_version': d.get('version'), 'updateFailed': number('update-failed') or d.get('updateFailed', 0), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': cfg.get('apps', []), 'groups': cfg.get('groups', []),
                        'job': dict(job), 'server': stats(), 'settings': {'ip': cfg['main_ip'], 'mac': cfg.get('main_mac', ''), 'nicknames': cfg.get('nicknames', {}), 'alerts': bool(cfg.get('alerts')), 'topic': cfg['ntfy'], 'ai': ', then '.join(dict.fromkeys(p['name'] for p in providers()))}})
     def do_POST(self):
         if not self.ok(): return
@@ -299,7 +356,11 @@ class H(http.server.BaseHTTPRequestHandler):
             b = json.loads(self.rfile.read(n))
             if not isinstance(b, dict): raise ValueError('Bad request')
             p = self.path
-            if p == '/api/ask': r = ask(str(b.get('text', ''))[:500])
+            if p == '/api/ask':
+                try: r = ask(str(b.get('text', ''))[:500])
+                except (Offline, Refused, ValueError) as e: r = {'say': str(e)}  # so Siri can read it out
+            elif p == '/api/updatecheck': r = update_info(bool(b.get('fresh')))
+            elif p == '/api/update': r = {'say': update()}
             elif p == '/api/launch': r = {'say': start(list(b.get('apps', [])))}
             elif p == '/api/wake': r = {'say': start([])}
             elif p == '/api/action': r = helper('action', {'action': str(b.get('action'))})
