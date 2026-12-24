@@ -31,7 +31,7 @@ Control a Windows PC from your phone: open apps, change the volume, use a trackp
 - Turn the main PC on with Wake-on-LAN, then open your apps
 - Type or dictate requests like "turn on my PC and open Roblox Studio"
 - Optional free AI for vaguer requests, using [Groq](https://groq.com) with [OVHcloud](https://www.ovhcloud.com) as a backup
-- Phone alerts through [ntfy](https://ntfy.sh)
+- Phone alerts through [ntfy](https://ntfy.sh), with a switch for each one
 
 ## Set up the main PC
 
@@ -82,6 +82,10 @@ Calendar links and keys stay in the server's private settings file. The printer 
 ## Seeing the screen
 
 On a Windows PC, run **5 - Set trackpad PIN** and say yes to seeing the screen. Then tap **See screen**: tap to click, slide to scroll, hold to right-click or drag, and use two fingers to zoom. It has no sound, uses a lot of mobile data, and the PC shows a message when someone starts watching. Nothing is recorded.
+
+## More than one phone
+
+On the first phone, open **More > Phones > Add a phone**, pick which PCs it can control, then scan the code with the other phone. Each phone has its own key and its own alerts, and you can remove one at any time. Extra phones can't change settings, see the calendar or your notes, or add other phones.
 
 ## Sending things to the PC
 

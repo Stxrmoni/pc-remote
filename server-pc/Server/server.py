@@ -17,6 +17,7 @@ def load_cfg():
     sys.exit('config.json is missing or damaged.')
 cfg = load_cfg()
 KEY = cfg['server_key']
+PORT = int(os.environ.get('PCREMOTE_PORT', 8770))
 WAIT = int(os.environ.get('PCREMOTE_WAIT', 600))
 ctx = threading.local()
 OWN = ('main_name', 'main_ip', 'main_mac', 'main_key', 'port', 'apps', 'groups', 'nicknames')
@@ -42,6 +43,12 @@ devs = [Dev(c) for c in cfg['devices']]
 cfg.setdefault('server_pc', {'id': 'server', 'label': 'Server', 'main_ip': '127.0.0.1', 'main_mac': '', 'main_key': '', 'apps': [], 'groups': [], 'nicknames': {}, 'targets': {}})
 HERE = Dev(cfg['server_pc']); devs.append(HERE)
 def D(): return getattr(ctx, 'dev', None) or devs[0]
+
+# Phones. The first phone uses the main key and can change everything. Each extra phone has its own key, PCs and alerts.
+def phones(): return cfg.setdefault('phones', [])
+def P(): return getattr(ctx, 'phone', None) or cfg
+def allowed(d, ph=None): ph = ph or P(); return ph is cfg or d.c['id'] in ph['pcs']
+OWNER = {'/api/settings', '/api/connect', '/api/pair', '/api/forget', '/api/choose', '/api/teach', '/api/groups', '/api/update', '/api/server-restart', '/api/phones'}
 
 if not cfg.get('ntfy'): cfg['ntfy'] = 'pcremote-' + secrets.token_hex(12)
 
@@ -368,15 +375,109 @@ def icon(b):
         r = helper('icon', {'id': i}, timeout=8); icons[k] = str(r.get('png') or '')[:200_000]
     return {'png': icons[k]}
 
-def notify(text, title='PC Remote'):
-    """Free phone alerts through ntfy.sh. No app names or file names are sent."""
-    if not cfg.get('alerts'): return
+# Every alert has its own switch. Settings only keep the ones turned off, so new ones start on.
+ALERTS = {'on': ('Your PC', 'It turned on', ''), 'ready': ('Your PC', 'Your apps are open and ready', ''), 'fail': ('Your PC', "It didn't turn on, or an app didn't open", ''),
+          'dl': ('Your PC', 'A download finished', ''), 'off': ('Your PC', "It's about to shut down after downloads", ''), 'stay': ('Your PC', "Done for the night didn't shut it down", ''),
+          'restart': ('Server PC', 'It restarted', ''), 'health': ('Server PC', 'Low storage or running hot', ''),
+          'mc': ('Your other things', 'Minecraft server went down', 'minecraft'), 'print': ('Your other things', '3D print finished or failed', 'bambu_ip'), 'game': ('Your other things', 'Roblox game got busy', 'roblox')}
+def has(k, ph):
+    """An extra phone only hears about PCs it can use."""
+    return allowed(devs[0] if ALERTS[k][0] == 'Your PC' else HERE, ph)
+def muted(ph):
+    m = ph.get('alerts_off'); return [k for k in m if k in ALERTS] if isinstance(m, list) else []
+def wants(k, ph): return bool(ph.get('alerts')) and k not in muted(ph) and has(k, ph)
+def send_alert(text, topic):
+    u = os.environ.get('PCREMOTE_NTFY', 'https://ntfy.sh') + '/' + topic
+    urllib.request.urlopen(urllib.request.Request(u, text.encode(), {'Title': 'PC Remote'}), timeout=10).close()
+def notify(kind, text, to=None):
+    """Free phone alerts through ntfy.sh, to every phone that wants this one. No app names or file names are sent."""
+    topics = [ph['ntfy'] for ph in ([to] if to else [cfg, *phones()]) if wants(kind, ph) and (ph is cfg or ph in phones())]
     def go():
-        try:
-            u = os.environ.get('PCREMOTE_NTFY', 'https://ntfy.sh') + '/' + cfg['ntfy']
-            urllib.request.urlopen(urllib.request.Request(u, text.encode(), {'Title': title}), timeout=10).close()
-        except OSError: pass
-    threading.Thread(target=go, daemon=True).start()
+        for x in topics:
+            try: send_alert(text, x)
+            except OSError: pass
+    if topics: threading.Thread(target=go, daemon=True).start()
+def alerts(b):
+    """Show this phone's switches, or change one. 'all' is the main switch."""
+    k, ph = b.get('set'), P()
+    if k is not None:
+        if not isinstance(k, str) or (k != 'all' and k not in ALERTS) or not isinstance(b.get('on'), bool): raise ValueError('Bad request')
+        with lock:
+            if k == 'all': ph['alerts'] = b['on']
+            else: ph['alerts_off'] = [x for x in muted(ph) if x != k] + ([] if b['on'] else [k])
+            save()
+    off = muted(ph)
+    return {'on': bool(ph.get('alerts')), 'topic': ph['ntfy'], 'list': [{'id': i, 'group': g, 'name': n, 'on': i not in off, 'setup': bool(l and not link(l))} for i, (g, n, l) in ALERTS.items() if has(i, ph)]}
+
+def qr(text):
+    """A QR code as an SVG path. Always version 5, level L: 37 squares wide, up to 106 letters."""
+    data = text.encode(); assert len(data) <= 106
+    bits = '0100' + f'{len(data):08b}' + ''.join(f'{x:08b}' for x in data) + '0000'
+    cw = [int(bits[i:i + 8].ljust(8, '0'), 2) for i in range(0, len(bits), 8)]
+    cw = cw[:108] + [(0xEC, 0x11)[i % 2] for i in range(108 - len(cw))]
+    exp = [1] * 512
+    for i in range(1, 512): exp[i] = exp[i - 1] * 2 ^ (0x11d if exp[i - 1] > 127 else 0)
+    log = {exp[i]: i for i in range(255)}; mul = lambda a, b: exp[log[a] + log[b]] if a and b else 0
+    gen = [1]
+    for i in range(26): gen = [a ^ mul(b, exp[i]) for a, b in zip(gen + [0], [0] + gen)]
+    r = cw + [0] * 26
+    for i in range(108):
+        f = r[i]
+        for k, g in enumerate(gen): r[i + k] ^= mul(g, f)
+    stream = ''.join(f'{x:08b}' for x in cw + r[108:]) + '0' * 7
+    n, m = 37, {}
+    for y0, x0 in ((0, 0), (0, 30), (30, 0)):
+        for y in range(-1, 8):
+            for x in range(-1, 8):
+                if 0 <= y0 + y < n and 0 <= x0 + x < n: m[y0 + y, x0 + x] = int(0 <= y < 7 and 0 <= x < 7 and max(abs(y - 3), abs(x - 3)) != 2)
+    for y in range(-2, 3):
+        for x in range(-2, 3): m[30 + y, 30 + x] = int(max(abs(y), abs(x)) != 1)
+    for i in range(8, 29): m[6, i] = m[i, 6] = 1 - i % 2
+    m[29, 8] = 1
+    f = 0b01000 << 10  # level L, mask 0
+    e = f
+    for i in range(14, 9, -1):
+        if e >> i & 1: e ^= 0x537 << (i - 10)
+    f = (f | e) ^ 0x5412
+    for i in range(15):
+        b = f >> i & 1
+        m[(i if i < 6 else i + 1 if i < 8 else n - 15 + i), 8] = b
+        m[8, (n - 1 - i if i < 8 else 7 if i == 8 else 14 - i)] = b
+    k, up, x = 0, True, n - 1
+    while x > 0:
+        if x == 6: x -= 1
+        for y in (range(n - 1, -1, -1) if up else range(n)):
+            for c in (x, x - 1):
+                if (y, c) not in m: m[y, c] = int(stream[k]) ^ ((y + c) % 2 == 0); k += 1
+        up, x = not up, x - 2
+    return ''.join(f'M{x + 4} {y + 4}h1v1h-1z' for (y, x), v in m.items() if v)
+def home_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect((devs[0].c['main_ip'], 9)); ip = s.getsockname()[0]; s.close()
+        return ip if ipaddress.ip_address(ip).is_private else ''
+    except (OSError, ValueError): return ''
+def manage(b):
+    """Add, show or remove extra phones. Only the first phone can."""
+    say = {}
+    if b.get('add') is not None:
+        name = re.sub(r'\s+', ' ', str(b['add'])).strip()[:30]; ids = {d.c['id'] for d in devs}
+        pcs = [i for i in b.get('pcs') or [] if isinstance(i, str) and i in ids]
+        if not name: raise ValueError('Give the phone a name.')
+        if name.lower() in [x['name'].lower() for x in phones()]: raise ValueError('You already have a phone with that name.')
+        if not pcs: raise ValueError('Pick at least one PC.')
+        if len(phones()) >= 10: raise ValueError('That is the most phones you can add.')
+        with lock: phones().append({'id': secrets.token_hex(4), 'name': name, 'key': secrets.token_hex(16), 'pcs': pcs, 'ntfy': 'pcremote-' + secrets.token_hex(12), 'alerts': False, 'alerts_off': []}); save()
+        b = {'show': phones()[-1]['id'], 'base': b.get('base')}
+    if b.get('show'):
+        x = next((x for x in phones() if x['id'] == b['show']), None); base = str(b.get('base') or '')
+        if not x: raise ValueError('That phone was removed.')
+        if base == 'home': base = f'http://{home_ip()}:{PORT}' if home_ip() else ''
+        if not re.fullmatch(r'https?://[A-Za-z0-9.-]{1,60}(:\d{1,5})?', base): raise ValueError('Could not work out the address.')
+        u = f'{base}/#{x["key"]}'; say = {'name': x['name'], 'url': u, 'qr': qr(u) if len(u) <= 106 else ''}
+    if b.get('remove'):
+        with lock: cfg['phones'] = [x for x in phones() if x['id'] != b['remove']]; save()
+    names = {d.c['id']: d.name for d in devs}
+    return {**say, 'phones': [{'id': x['id'], 'name': x['name'], 'used': bool(x.get('used')), 'pcs': [names[i] for i in x['pcs'] if i in names]} for x in phones()]}
 
 def loading(): return [x for x in (D().seen['data'] or {}).get('loading') or [] if isinstance(x, dict)] if D() is devs[0] else []
 def arm(on=True):
@@ -393,25 +494,25 @@ def after_downloads(d, away):
     dev.quiet = dev.quiet or time.time()
     if time.time() - dev.quiet < (3 if TEST else 60): return
     dev.after = False; dev.timer = time.time() + 120
-    notify('Your downloads are done. Your PC will shut down in 2 minutes. Open PC Remote to cancel.')
+    notify('off', 'Your downloads are done. Your PC will shut down in 2 minutes. Open PC Remote to cancel.')
 
 def watch(old, d, away):
     if D() is not devs[0]: return  # activity alerts are only for your own PC, not other people's
-    if away > 60 and not D().job['busy']: notify('Your main PC is on.')
+    if away > 60 and not D().job['busy']: notify('on', 'Your main PC is on.')
     if old:
-        if d.get('downloads', 0) > old.get('downloads', 0): notify('A download finished on your main PC.')
+        if d.get('downloads', 0) > old.get('downloads', 0): notify('dl', 'A download finished on your main PC.')
         t = (d.get('night') or {}).get('text', '')
-        if t.startswith('Not shut down') and t != (old.get('night') or {}).get('text'): notify('Your PC was not shut down because an app is still open.')
+        if t.startswith('Not shut down') and t != (old.get('night') or {}).get('text'): notify('stay', 'Your PC was not shut down because an app is still open.')
 
 def watch_server():
     try:
-        if float(open('/proc/uptime').read().split()[0]) < 600: time.sleep(20); notify('The server PC restarted.')
+        if float(open('/proc/uptime').read().split()[0]) < 600: time.sleep(20); notify('restart', 'The server PC restarted.')
     except (OSError, ValueError): pass
     told = {}
     while True:
         s = stats()
         for k, bad, t in (('disk', s.get('disk', 0) >= 90, 'The server PC is nearly out of storage.'), ('temp', s.get('temp', 0) >= 85, 'The server PC is running hot.')):
-            if bad and time.time() - told.get(k, 0) > 6 * 3600: told[k] = time.time(); notify(t)
+            if bad and time.time() - told.get(k, 0) > 6 * 3600: told[k] = time.time(); notify('health', t)
         try:  # only if you turned this on in Settings; never retries a version that failed
             if cfg.get('auto_update') and time.time() > lockout['ends'] - 1200 and update_info()['available'] and number('update-failed') != latest['data']['version']: update()
         except (ValueError, OSError, KeyError, TypeError, SyntaxError): pass
@@ -549,7 +650,7 @@ def start(ids, tune=None):
     """Open apps now, or wake the PC first and open them once it is signed in."""
     known = {a['id'] for a in D().c.get('apps', [])}
     ids = [i for i in ids if i in known][:20]
-    dev = D()
+    dev, ph = D(), P()
     def go(): return ' '.join(([launch(ids)] if ids else []) + ([play_now(tune)] if tune else []))
     if online(): return go() or f'{dev.name} is already on.'
     wake()
@@ -569,7 +670,8 @@ def start(ids, tune=None):
         with lock:
             if D().job['id'] != me: return
             D().job.update(busy=False, text=t.strip())
-        notify('Your PC is ready.' if ' is on. ' in t + ' ' and 'Did not' not in t else 'Your PC is on, but check PC Remote: something did not open.' if ' is on' in t else 'Your PC did not turn on.')
+        good = ' is on. ' in t + ' ' and 'Did not' not in t
+        notify('ready' if good else 'fail', 'Your PC is ready.' if good else 'Your PC is on, but check PC Remote: something did not open.' if ' is on' in t else 'Your PC did not turn on.', ph)
     threading.Thread(target=run, daemon=True).start()
     n = names(ids)
     return f'Turning on {dev.name}' + (', then opening ' + ', '.join(n) if n else '') + '.'
@@ -638,7 +740,7 @@ def ai(text):
             f'If they ask about one of these, set "info" to it, otherwise "none": {", ".join(INFO)}. '
             'If it is a general question or chat instead of a request, reply in "answer" in one to three short plain sentences, saying so if it needs live information you do not have; otherwise "answer" is "". '
             'Reply with only JSON like {"open": ["exact name"], "action": "none", "music": "", "youtube": "", "watch": "", "season": 0, "episode": 0, "info": "none", "answer": ""}. '
-            f'Things you can open: {json.dumps(list(opts))}. Actions: {json.dumps(["none", *ACTS])}. ' + (nick and 'Nicknames: ' + nick + '. ') + ('About this person: ' + cfg['about'] if cfg.get('about') else ''))
+            f'Things you can open: {json.dumps(list(opts))}. Actions: {json.dumps(["none", *ACTS])}. ' + (nick and 'Nicknames: ' + nick + '. ') + ('About this person: ' + cfg['about'] if cfg.get('about') and P() is cfg else ''))
     # The backup only takes 1,000 characters in total, so it gets short instructions and as many names as fit.
     brief = ('Control a PC. Reply only JSON: {"open":[],"action":"none","music":"","youtube":"","watch":"","season":0,"episode":0,"answer":""}. '
              'open: names copied from List, only ones they want. music: search words if they want music (not a music app too). youtube: a YouTuber or video they want. '
@@ -877,7 +979,9 @@ def about(t):
     if re.search(r' (print|printer|bambu) ', t) and re.search(r' (how|long|left|done|finished|status|going|whats) ', t): return 'printer'
     if re.search(r' (my|the) (roblox )?game ', t) and re.search(r' (how many|players|playing|visits|people) ', t): return 'roblox_game_players'
     if re.search(r' (whats on|what is on|calendar|do i have anything|am i doing) ', t) and re.search(r' (today|tonight|tomorrow|calendar) ', t): return 'calendar'
-def tell(k, t=''): return {'say': calendar(t) if k == 'calendar' else INFO[k](), 'plain': True}
+def tell(k, t=''):
+    if k == 'calendar' and P() is not cfg: return {'say': 'Only the main phone can see the calendar.', 'plain': True}
+    return {'say': calendar(t) if k == 'calendar' else INFO[k](), 'plain': True}
 
 def watch_links():
     """Alerts for the things you connected."""
@@ -890,22 +994,23 @@ def watch_links():
             except (OSError, ValueError, KeyError): up = False
             was['miss'] = 0 if up else was['miss'] + 1
             if up: was['mc'] = True
-            elif was['mc'] and was['miss'] >= 3: was['mc'] = False; notify('Your Minecraft server is down.')
+            elif was['mc'] and was['miss'] >= 3: was['mc'] = False; notify('mc', 'Your Minecraft server is down.')
         if link('bambu_ip'):
             try: s1 = bambu_now()['gcode_state']
             except (OSError, ValueError, KeyError, IndexError): s1 = was['print']
-            if was['print'] in ('RUNNING', 'PAUSE') and s1 in ('FINISH', 'FAILED'): notify('Your 3D print is finished.' if s1 == 'FINISH' else 'Your 3D print failed.')
+            if was['print'] in ('RUNNING', 'PAUSE') and s1 in ('FINISH', 'FAILED'): notify('print', 'Your 3D print is finished.' if s1 == 'FINISH' else 'Your 3D print failed.')
             was['print'] = s1
         if link('roblox') and int(time.time() / 60) % 5 == 0:
             try:
                 n = int(roblox_now().get('playing') or 0)
-                if was['avg'] is not None and n >= 10 and n > 2 * was['avg'] and time.time() - was['told'] > 3 * 3600: was['told'] = time.time(); notify(f'Your Roblox game is busy: {n} people playing.')
+                if was['avg'] is not None and n >= 10 and n > 2 * was['avg'] and time.time() - was['told'] > 3 * 3600: was['told'] = time.time(); notify('game', f'Your Roblox game is busy: {n} people playing.')
                 was['avg'] = n if was['avg'] is None else was['avg'] * 0.95 + n * 0.05
             except (ValueError, KeyError, TypeError): pass
 
 def phrases(): return cfg.setdefault('phrases', [])
 def norm(x): return ' '.join(words(x))
 def teach(say, do):
+    if P() is not cfg: raise ValueError('Only the main phone can teach it things.')
     say, do = norm(say)[:60], re.sub(r'\s+', ' ', do).strip(' .')[:200]
     if len(say) < 3 or len(do) < 3: raise ValueError('I need both what you will say and what to do.')
     if say in ('stop', 'cancel', 'help'): raise ValueError('That word is already used for something else.')
@@ -939,6 +1044,7 @@ def which(text):
         if d is HERE and ' minecraft ' in t: continue  # "my minecraft server" is the game, not this PC
         m = core and re.search(rf' (?:(?:on|to|for) )?(?:my |the )?{core}(?: (?:pc|computer|laptop))? ', t)
         if m and not re.search(r'^ (?:on|to|for) | (?:pc|computer|laptop) $', m[0]): m = None  # "my main game" does not mean Main PC
+        if m and not allowed(d): raise Refused(f'This phone is not set up for {d.name}.')
         if m: ctx.dev = d; return (t[:m.start()] + ' pc ' + t[m.end():]).strip()
     return text
 
@@ -947,12 +1053,14 @@ def ask(text, taught=False):
     if m and not taught: return teach(m[1], m[2])
     m = re.match(r'\W*forget (?:the phrase |about )?(.+)$', text.strip(), re.I)
     if m and any(p['say'] == norm(m[1]) for p in phrases()):
+        if P() is not cfg: raise ValueError('Only the main phone can change that.')
         with lock: cfg['phrases'] = [p for p in phrases() if p['say'] != norm(m[1])]; save()
         return {'say': 'Forgotten.'}
     if not taught and (do := learned(text)): return ask(do, True)
     if re.search(r'^(help|what can (you|i) (do|say|ask).*)$', norm(text)): return {'say': HELP}
     t = ' ' + ' '.join(words(text)) + ' '
     if ' server ' in t and ' minecraft ' not in t and not find(text)[0] and re.search(r' (restart|reboot|shut ?down|turn|off) ', t):
+        if P() is not cfg: return {'say': 'Only the main phone can do that.'}
         if re.search(r' (restart|reboot) ', t): return {'say': 'Restart the server PC?', 'confirm': 'server'}
         return {'say': 'I can only restart the server PC, because everything else runs through it.'}
     if (k := about(t)) and not re.search(r' (open|play|watch|google|search|remind) ', t): return tell(k, t)
@@ -1013,7 +1121,7 @@ def quick(t):
             return {'say': f'Shut down {D().name} when the downloads finish?', 'confirm': 'afterdl', 'device': D().c['id']}
         if re.search(r' (tell|let|alert|message|notify|ping|remind) ', t):
             if D() is not devs[0]: return {'say': 'Download alerts only work for your own PC.'}
-            if not cfg.get('alerts'): return {'say': 'Phone alerts are off. Turn them on in Settings, and install the free ntfy app.'}
+            if not wants('dl', P()): return {'say': 'Download alerts are off. Turn them on under Alerts in the More tab.'}
             return {'say': 'OK, you will get an alert when it finishes.' if loading() else f'I can\'t see a download running on {D().name} yet, but you will get an alert when one finishes.'}
         if re.search(r' (open|launch|play|start|load|join|close|lock|sleep|restart) ', t): return {'say': 'When downloads finish, I can send you an alert or shut the PC down. I did not do anything now.'}
     if re.search(r' (what s|whats|what is|is anything|anything|are any|any|show)(?: \w+)? (download\w*|updating|installing) ', t) and D() is devs[0] and online():
@@ -1196,7 +1304,7 @@ def settings(b):
     yk = str(b.get('yt') or '').strip()
     if yk and yk != 'remove' and not re.fullmatch(r'[\w-]{20,100}', yk): raise ValueError('That YouTube key does not look right.')
     with lock:
-        D().c.update(label=label, main_ip=ip, main_mac=mac, nicknames=nick); cfg['alerts'] = bool(b.get('alerts')); cfg['auto_update'] = bool(b.get('auto'))
+        D().c.update(label=label, main_ip=ip, main_mac=mac, nicknames=nick); cfg['auto_update'] = bool(b.get('auto'))
         if yk: cfg['yt_key'] = '' if yk == 'remove' else yk
         save()
 
@@ -1210,12 +1318,19 @@ class H(http.server.BaseHTTPRequestHandler):
         self.end_headers(); self.wfile.write(b)
     def ok(self, need=True):
         if not any(ipaddress.ip_address(self.client_address[0]) in n for n in NETS): self.out(403, {'error': 'Not allowed'}); return False
-        if need and not hmac.compare_digest(self.headers.get('X-Key', '').encode(), KEY.encode()): self.out(401, {'error': 'Wrong key'}); return False
+        k = self.headers.get('X-Key', '').encode(); ctx.phone = None
+        if need and not hmac.compare_digest(k, KEY.encode()):
+            ctx.phone = next((x for x in phones() if hmac.compare_digest(k, x['key'].encode())), None)
+            if not ctx.phone: self.out(401, {'error': 'Wrong key'}); return False
+            if not ctx.phone.get('used'):
+                with lock: ctx.phone['used'] = True; save()
         return True
     def pick(self):
         """The page says which PC it is showing. Never fall back to a different PC than the one asked for."""
         i = self.headers.get('X-Device', '')
-        ctx.dev = next((d for d in devs if d.c['id'] == i), None) if i else devs[0]
+        mine = [d for d in devs if allowed(d)]
+        if not mine: self.out(400, {'error': 'This phone is not set up for any PC.'}); return False
+        ctx.dev = next((d for d in mine if d.c['id'] == i), None) if i else mine[0]
         if ctx.dev is None: self.out(400, {'error': 'That PC was removed.', 'gone': True}); return False
         return True
     def do_GET(self):
@@ -1225,11 +1340,12 @@ class H(http.server.BaseHTTPRequestHandler):
         if not self.ok(): return
         if p != '/api/status': return self.out(404, {'error': 'Not found'})
         if not self.pick(): return
-        d = D().seen['data'] or {}
-        self.out(200, {'name': D().name, 'device': D().c['id'], 'devices': [{'id': d.c['id'], 'name': d.name, 'online': d.seen['data'] is not None} for d in devs], 'paused': d.get('paused'), 'screen': d.get('screen', False), 'timer': max(0, int(D().timer - time.time())) if D().timer else 0, 'links': {k: bool(link(k)) for k in LINKS}, 'phrases': phrases(), 'about': cfg.get('about', ''), 'online': bool(d), 'version': VERSION, 'main_version': d.get('version'), 'loading': loading() if D() is devs[0] and 'loading' in d else None, 'after': D().after, 'updateFailed': number('update-failed') or d.get('updateFailed', 0), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': D().c.get('apps', []), 'groups': D().c.get('groups', []),
-                       'job': dict(D().job), 'server': stats(), 'settings': {'ip': D().c['main_ip'], 'mac': D().c.get('main_mac', ''), 'nicknames': D().c.get('nicknames', {}), 'alerts': bool(cfg.get('alerts')), 'auto': bool(cfg.get('auto_update')), 'yt': bool(cfg.get('yt_key')), 'topic': cfg['ntfy'], 'ai': ', then '.join(dict.fromkeys(p['name'] for p in providers()))}})
+        d, own = D().seen['data'] or {}, P() is cfg
+        self.out(200, {'owner': own, 'name': D().name, 'device': D().c['id'], 'devices': [{'id': d.c['id'], 'name': d.name, 'online': d.seen['data'] is not None} for d in devs if allowed(d)], 'paused': d.get('paused'), 'screen': d.get('screen', False), 'timer': max(0, int(D().timer - time.time())) if D().timer else 0, 'links': {k: bool(link(k)) for k in LINKS}, 'phrases': phrases() if own else [], 'about': cfg.get('about', '') if own else '', 'online': bool(d), 'version': VERSION, 'main_version': d.get('version'), 'loading': loading() if D() is devs[0] and 'loading' in d else None, 'after': D().after, 'updateFailed': number('update-failed') or d.get('updateFailed', 0), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': D().c.get('apps', []), 'groups': D().c.get('groups', []),
+                       'job': dict(D().job), 'server': stats(), 'settings': {'ip': D().c['main_ip'] if own else '', 'mac': D().c.get('main_mac', '') if own else '', 'nicknames': D().c.get('nicknames', {}) if own else {}, 'alerts': bool(P().get('alerts')), 'dlalert': wants('dl', P()), 'auto': bool(cfg.get('auto_update')), 'yt': bool(cfg.get('yt_key')), 'topic': P()['ntfy'], 'ai': ', then '.join(dict.fromkeys(p['name'] for p in providers()))}})
     def do_POST(self):
         if not self.ok() or not self.pick(): return
+        if P() is not cfg and self.path in OWNER: return self.out(400, {'error': 'Only the main phone can change that.'})
         try:
             n = int(self.headers.get('Content-Length', 0))
             if self.path == '/api/voice':
@@ -1290,8 +1406,10 @@ class H(http.server.BaseHTTPRequestHandler):
             elif p == '/api/unlock': r = helper('unlock', {'pin': str(b.get('pin', ''))[:20]})
             elif p == '/api/input': r = helper('input', {'token': b.get('token'), 'ev': b.get('ev')})
             elif p == '/api/testalert':
-                if not cfg.get('alerts'): raise ValueError('Turn alerts on and save first.')
-                notify('Alerts are working.'); r = {'say': 'Sent. Check your phone.'}
+                try: send_alert('Alerts are working.', P()['ntfy']); r = {'say': 'Sent. Check your phone.'}
+                except OSError: raise Refused('Could not reach ntfy. Check the server has internet, then try again.') from None
+            elif p == '/api/alerts': r = alerts(b)
+            elif p == '/api/phones': r = manage(b)
             elif p == '/api/groups': r = helper('groups', {'groups': b.get('groups', [])}); D().seen['data'] = helper('status'); D().c['groups'] = D().seen['data']['groups']; save()
             elif p == '/api/pair': i, n = pair(b); r = {'say': f'{n} added.', 'device': i}
             elif p == '/api/choose': r = choose(b)
@@ -1320,4 +1438,4 @@ elif __name__ == '__main__':
     threading.Thread(target=watch_links, daemon=True).start()
     threading.Thread(target=tick, daemon=True).start()
     threading.Thread(target=watch_server, daemon=True).start()
-    http.server.ThreadingHTTPServer(('0.0.0.0', int(os.environ.get('PCREMOTE_PORT', 8770))), H).serve_forever()
+    http.server.ThreadingHTTPServer(('0.0.0.0', PORT), H).serve_forever()
