@@ -10,8 +10,21 @@ lock = threading.RLock()
 cfg = json.load(open(CFG))
 KEY = cfg['server_key']
 WAIT = int(os.environ.get('PCREMOTE_WAIT', 600))
-job = {'id': 0, 'text': '', 'busy': False}
-seen = {'at': 0, 'data': None}
+ctx = threading.local()
+OWN = ('main_name', 'main_ip', 'main_mac', 'main_key', 'port', 'apps', 'groups', 'nicknames')
+
+class Dev:
+    """One PC. Requests and background threads say which PC they mean by setting ctx.dev."""
+    def __init__(self, c):
+        self.c, self.gone, self.token = c, False, ''
+        self.job, self.seen, self.tried = {'id': 0, 'text': '', 'busy': False}, {'at': 0, 'data': None}, {'at': 0}
+    @property
+    def name(self): return self.c.get('label') or self.c.get('main_name') or 'PC'
+
+# The old single-PC settings are copied, not moved, so the previous version still works after an undo.
+if not cfg.get('devices'): cfg['devices'] = [{'id': 'main', 'label': 'Main PC', **{k: cfg[k] for k in OWN if k in cfg}}]
+devs = [Dev(c) for c in cfg['devices']]
+def D(): return getattr(ctx, 'dev', None) or devs[0]
 
 if not cfg.get('ntfy'): cfg['ntfy'] = 'pcremote-' + secrets.token_hex(12)
 
@@ -43,8 +56,8 @@ def check(fresh=False):
     return latest['data']
 
 def update_info(fresh=False):
-    l, main = check(fresh), (seen['data'] or {}).get('version')
-    old = l['version'] > VERSION or (main is not None and l['version'] > main and cfg.get('approved') != l['version'])
+    l = check(fresh); on = [d.seen['data'].get('version', 0) for d in devs if d.seen['data']]
+    old = l['version'] > VERSION or (any(l['version'] > v for v in on) and cfg.get('approved') != l['version'])
     return {'current': VERSION, 'latest': l['version'], 'available': old, 'notes': l.get('notes', [])}
 
 def update():
@@ -68,41 +81,40 @@ def update():
         with open(os.path.join(DIR, 'update-pending'), 'w') as f: f.write(str(v))
     cfg['approved'] = v; save()
     if v > VERSION: threading.Timer(1.5, lambda: os._exit(0)).start()
-    main = (seen['data'] or {}).get('version')
-    if v <= VERSION and (main is None or main >= v): return 'Already up to date.' if main is not None else 'The server is up to date. Your main PC will update when it is next on.'
-    return 'Updating. This takes about a minute.' if main is not None else 'Updating the server. Your main PC will update when it is next on.'
+    behind = [d for d in devs if d.seen['data'] and d.seen['data'].get('version', 0) < v]
+    tail = '' if all(d.seen['data'] for d in devs) else ' PCs that are off will update when they are next on.'
+    return ('Updating. This takes about a minute.' if v > VERSION or behind else 'Already up to date.') + tail
 
-tried = {'at': 0}
 def update_main(d):
     """After you approve an update, pass it on to the main PC once it is on."""
     v = cfg.get('approved', 0)
-    if not v or v > VERSION or d.get('version') is None or d['version'] >= v or d.get('updateFailed') == v or time.time() - tried['at'] < 300: return
-    tried['at'] = time.time()
+    if not v or v > VERSION or d.get('version') is None or d['version'] >= v or d.get('updateFailed') == v or time.time() - D().tried['at'] < 300: return
+    D().tried['at'] = time.time()
     try: helper('update', {}, timeout=60)
     except (Offline, Refused, ValueError): pass
 
 def helper(path, body=None, timeout=3):
     """Call the main PC helper. If its address changed, look it up by name."""
     def go(ip):
-        r = urllib.request.Request(f'http://{ip}:{cfg.get("port", 8765)}/api/{path}', json.dumps(body).encode() if body is not None else None, {'X-Key': cfg['main_key']})
+        r = urllib.request.Request(f'http://{ip}:{D().c.get("port", 8765)}/api/{path}', json.dumps(body).encode() if body is not None else None, {'X-Key': D().c['main_key']})
         with urllib.request.urlopen(r, timeout=timeout) as x:
             return json.load(x)
     try:
-        return go(cfg['main_ip'])
+        return go(D().c['main_ip'])
     except urllib.error.HTTPError as e:
         try: m = json.load(e).get('error')
         except (ValueError, OSError, AttributeError): m = None
-        raise Refused(m or 'The main PC refused that request.') from e
+        raise Refused(m or f'{D().name} refused that request.') from e
     except (OSError, ValueError):
         pass
-    if body is None and cfg.get('main_name'):
+    if body is None and D().c.get('main_name'):
         try:
-            ip = socket.getaddrinfo(cfg['main_name'] + '.local', None, socket.AF_INET)[0][4][0]
-            if ip != cfg['main_ip']:
-                d = go(ip); cfg['main_ip'] = ip; save(); return d
+            ip = socket.getaddrinfo(D().c['main_name'] + '.local', None, socket.AF_INET)[0][4][0]
+            if ip != D().c['main_ip']:
+                d = go(ip); D().c['main_ip'] = ip; save(); return d
         except (OSError, ValueError):
             pass
-    raise Offline('Your main PC is off or not reachable.')
+    raise Offline(f'{D().name} is off or not reachable.')
 
 def notify(text, title='PC Remote'):
     """Free phone alerts through ntfy.sh. No app names or file names are sent."""
@@ -115,7 +127,8 @@ def notify(text, title='PC Remote'):
     threading.Thread(target=go, daemon=True).start()
 
 def watch(old, d, away):
-    if away > 60 and not job['busy']: notify('Your main PC is on.')
+    if D() is not devs[0]: return  # activity alerts are only for your own PC, not other people's
+    if away > 60 and not D().job['busy']: notify('Your main PC is on.')
     if old:
         if d.get('downloads', 0) > old.get('downloads', 0): notify('A download finished on your main PC.')
         t = (d.get('night') or {}).get('text', '')
@@ -134,38 +147,39 @@ def watch_server():
 
 def learn_mac():
     try:
-        out = subprocess.run(['ip', 'neigh', 'show', cfg['main_ip']], capture_output=True, text=True, timeout=3).stdout
+        out = subprocess.run(['ip', 'neigh', 'show', D().c['main_ip']], capture_output=True, text=True, timeout=3).stdout
         m = re.search(r'lladdr ([0-9a-f:]{17})', out)
-        if m and m[1] != cfg.get('main_mac'):
-            cfg['main_mac'] = m[1]; save()
+        if m and m[1] != D().c.get('main_mac'):
+            D().c['main_mac'] = m[1]; save()
     except (OSError, subprocess.SubprocessError):
         pass
 
-def poll():
+def poll(dev):
+    ctx.dev = dev
     """Keep checking the main PC in the background so the page never waits on it."""
     n, last, prev = 0, time.time(), None
-    while True:
+    while not dev.gone:
         try:
             d = helper('status', timeout=2)
             watch(prev, d, time.time() - last); last, prev = time.time(), d
             with lock:
-                seen.update(at=time.time(), data=d)
-                if [d['apps'], d['groups']] != [cfg.get('apps'), cfg.get('groups')]:
-                    cfg['apps'], cfg['groups'] = d['apps'], d['groups']; save()
+                D().seen.update(at=time.time(), data=d)
+                if [d['apps'], d['groups']] != [D().c.get('apps'), D().c.get('groups')]:
+                    D().c['apps'], D().c['groups'] = d['apps'], d['groups']; save()
             update_main(d)
             if n % 30 == 0: learn_mac()
             n += 1
         except (Offline, Refused, ValueError, KeyError):
-            seen['data'] = None
+            D().seen['data'] = None
         time.sleep(2)
 
-def online(): return seen['data'] is not None
+def online(): return D().seen['data'] is not None
 
 def wake():
-    mac = re.sub('[^0-9a-fA-F]', '', cfg.get('main_mac', ''))
-    if len(mac) != 12: raise ValueError('The main PC MAC address is missing. Add it in Settings.')
+    mac = re.sub('[^0-9a-fA-F]', '', D().c.get('main_mac', ''))
+    if len(mac) != 12: raise ValueError(f'The MAC address for {D().name} is missing. Add it in Settings.')
     pkt = b'\xff' * 6 + bytes.fromhex(mac) * 16
-    dests = {'255.255.255.255', re.sub(r'\d+$', '255', cfg['main_ip'])}
+    dests = {'255.255.255.255', re.sub(r'\d+$', '255', D().c['main_ip'])}
     if TEST: dests = {'127.0.0.1'}
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
@@ -174,7 +188,7 @@ def wake():
                 try: s.sendto(pkt, (d, port))
                 except OSError: pass
 
-def names(ids): return [a['name'] for a in cfg.get('apps', []) if a['id'] in ids]
+def names(ids): return [a['name'] for a in D().c.get('apps', []) if a['id'] in ids]
 
 def launch(ids):
     r = helper('launch', {'apps': ids}, timeout=25)
@@ -184,32 +198,34 @@ def launch(ids):
 
 def start(ids):
     """Open apps now, or wake the PC first and open them once it is signed in."""
-    known = {a['id'] for a in cfg.get('apps', [])}
+    known = {a['id'] for a in D().c.get('apps', [])}
     ids = [i for i in ids if i in known][:20]
-    if online(): return launch(ids) if ids else 'Your PC is already on.'
+    dev = D()
+    if online(): return launch(ids) if ids else f'{dev.name} is already on.'
     wake()
     with lock:
-        job['id'] += 1; me = job['id']; job.update(busy=True, text='Waking your PC...')
+        D().job['id'] += 1; me = D().job['id']; D().job.update(busy=True, text=f'Waking {dev.name}...')
     def run():
+        ctx.dev = dev
         end, last = time.time() + WAIT, time.time()
-        while time.time() < end and job['id'] == me:
+        while time.time() < end and D().job['id'] == me:
             if online():
-                try: t = 'PC is on. ' + (launch(ids) if ids else '')
-                except (Offline, Refused, ValueError) as e: t = f'PC is on, but the apps did not open: {e}'
+                try: t = f'{dev.name} is on. ' + (launch(ids) if ids else '')
+                except (Offline, Refused, ValueError) as e: t = f'{dev.name} is on, but the apps did not open: {e}'
                 break
             if time.time() - last > 15 and time.time() < end - WAIT + 90: wake(); last = time.time()
             time.sleep(1)
-        else: t = 'Your PC did not respond. It may not have woken, or is waiting for you to sign in.'
+        else: t = f'{dev.name} did not respond. It may not have woken, or is waiting for you to sign in.'
         with lock:
-            if job['id'] != me: return
-            job.update(busy=False, text=t.strip())
-        notify('Your PC is ready.' if t.startswith('PC is on. ') and 'Did not' not in t else 'Your PC is on, but check PC Remote: something did not open.' if t.startswith('PC is on') else 'Your PC did not turn on.')
+            if D().job['id'] != me: return
+            D().job.update(busy=False, text=t.strip())
+        notify('Your PC is ready.' if ' is on. ' in t + ' ' and 'Did not' not in t else 'Your PC is on, but check PC Remote: something did not open.' if ' is on' in t else 'Your PC did not turn on.')
     threading.Thread(target=run, daemon=True).start()
     n = names(ids)
-    return 'Turning on your PC' + (', then opening ' + ', '.join(n) if n else '') + '.'
+    return f'Turning on {dev.name}' + (', then opening ' + ', '.join(n) if n else '') + '.'
 
 FILLER = {'app', 'the', 'desktop', 'for', 'windows', 'google', 'microsoft'}
-def words(t): return re.sub(r'[^a-z0-9 ]', ' ', t.lower()).split()
+def words(t): return re.sub(r'[^a-z0-9 ]', ' ', re.sub("['\u2019]", '', t.lower())).split()
 PLAIN = set('a an and also at be can could do for from get go going home i id im in into it just like ll load launch lets m me my now of ok on onto open or pc computer please put re ready run s so some start switch that the then this to turn up wake want way when with would you your boot power heading coming hey thanks'.split())
 def leftover(t):
     """Words that neither named something nor were filler, so the AI should look at them."""
@@ -219,11 +235,11 @@ def find(text):
     """Match app names, launch buttons and nicknames in plain speech. Longest names win."""
     t = ' ' + ' '.join(words(text)) + ' '
     opts = []
-    for a in cfg.get('apps', []):
+    for a in D().c.get('apps', []):
         w = words(a['name']); opts.append((' '.join(w), [a['id']]))
         if len(w) > 1: opts.append((' '.join(x for x in w if x not in FILLER), [a['id']]))
-    for g in cfg.get('groups', []): opts.append((' '.join(words(g['name'])), g['apps']))
-    for k, v in cfg.get('nicknames', {}).items(): opts.append((' '.join(words(k)), [v]))
+    for g in D().c.get('groups', []): opts.append((' '.join(words(g['name'])), g['apps']))
+    for k, v in D().c.get('nicknames', {}).items(): opts.append((' '.join(words(k)), [v]))
     ids = []
     for n, i in sorted(opts, key=lambda o: -len(o[0])):
         if n and f' {n} ' in t:
@@ -231,7 +247,8 @@ def find(text):
     return ids, t
 
 ACTS = {'turn_on': '', 'shut_down': 'shutdown', 'restart': 'restart', 'done_for_the_night': 'night', 'lock': 'lock', 'sleep': 'sleep', 'mute': 'mute', 'louder': 'volup', 'quieter': 'voldown'}
-ASKS = {'shutdown': 'Shut down your main PC?', 'restart': 'Restart your main PC?', 'night': 'Close your apps and shut down?'}
+ASKS = {'shutdown': 'Shut down {}?', 'restart': 'Restart {}?', 'night': 'Close the apps on {} and shut it down?'}
+def sure(act): return {'say': ASKS[act].format(D().name), 'confirm': act, 'device': D().c['id']}
 PROVIDERS = [  # tried in order; all free
     {'name': 'Groq', 'url': 'https://api.groq.com/openai/v1', 'model': 'openai/gpt-oss-120b', 'key': 'groq_key', 'strict': True},
     {'name': 'OVHcloud', 'url': 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1', 'model': 'Qwen3.8-27B', 'key': None, 'strict': False},
@@ -243,9 +260,9 @@ def providers():
 
 def ai(text):
     """Ask a free online AI. It can only choose from the approved names below, and its answer is checked."""
-    opts = {a['name']: [a['id']] for a in cfg.get('apps', [])}
-    opts.update({'button: ' + g['name']: g['apps'] for g in cfg.get('groups', [])})
-    nick = '; '.join(f'"{k}" means {n[0]}' for k, v in cfg.get('nicknames', {}).items() if (n := names([v])))
+    opts = {a['name']: [a['id']] for a in D().c.get('apps', [])}
+    opts.update({'button: ' + g['name']: g['apps'] for g in D().c.get('groups', [])})
+    nick = '; '.join(f'"{k}" means {n[0]}' for k, v in D().c.get('nicknames', {}).items() if (n := names([v])))
     schema = {'type': 'object', 'required': ['open', 'action'], 'additionalProperties': False, 'properties': {
         'open': {'type': 'array', 'items': {'type': 'string', 'enum': list(opts) or ['none']}}, 'action': {'type': 'string', 'enum': ['none', *ACTS]}}}
     sysm = ('You control a home PC. For the request, pick what to open and at most one action. Pick only things that clearly fit it. '
@@ -276,7 +293,7 @@ def hear(audio, kind):
     key = (cfg.get('ai') or {}).get('groq_key')
     if not key: raise ValueError('Voice needs a Groq key. Run install.sh on the server again to add one.')
     ext = next((e for k, e in (('mp4', 'mp4'), ('webm', 'webm'), ('ogg', 'ogg'), ('mpeg', 'mp3'), ('wav', 'wav')) if k in kind), 'mp4')
-    hint = ', '.join([a['name'] for a in cfg.get('apps', [])] + [g['name'] for g in cfg.get('groups', [])] + list(cfg.get('nicknames', {})))
+    hint = ', '.join([a['name'] for a in D().c.get('apps', [])] + [g['name'] for g in D().c.get('groups', [])] + list(D().c.get('nicknames', {})))
     edge = 'pcr' + secrets.token_hex(12); body = b''
     for k, v in (('model', 'whisper-large-v3-turbo'), ('language', 'en'), ('temperature', '0'), ('prompt', ('Turn on my PC and open ' + hint)[:500])):
         body += f'--{edge}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
@@ -293,17 +310,34 @@ def ask_ai(text, fallback):
     r = ai(text)
     if r is None: return {'say': fallback}
     ids, act = r
-    if ACTS.get(act) in ASKS: return {'say': ASKS[ACTS[act]], 'confirm': ACTS[act]}
+    if ACTS.get(act) in ASKS: return sure(ACTS[act])
     if ids or act == 'turn_on': return {'say': start(ids)}
     if act != 'none': helper('action', {'action': ACTS[act]}); return {'say': 'Done: ' + act.replace('_', ' ') + '.'}
     return {'say': 'I could not match that to anything I can do. Try naming an app.'}
 
+def which(text):
+    """If the request names one of your PCs, switch to it and take its name out of the text."""
+    t = ' ' + ' '.join(words(text)) + ' '
+    for d in sorted(devs, key=lambda d: -len(d.name)):
+        core = ' '.join(w for w in words(d.name) if w not in ('pc', 'computer', 'the', 'my', 'laptop'))
+        m = core and re.search(rf' (?:(?:on|to|for) )?(?:my |the )?{core}(?: (?:pc|computer|laptop))? ', t)
+        if m: ctx.dev = d; return (t[:m.start()] + ' pc ' + t[m.end():]).strip()
+    return text
+
 def ask(text):
     t = ' ' + ' '.join(words(text)) + ' '
+    if ' server ' in t and ' minecraft ' not in t and not find(text)[0] and re.search(r' (restart|reboot|shut ?down|turn|off) ', t):
+        if re.search(r' (restart|reboot) ', t): return {'say': 'Restart the server PC?', 'confirm': 'server'}
+        return {'say': 'I can only restart the server PC, because everything else runs through it.'}
+    text = which(text); r = ask_pc(text)
+    return {**r, 'say': f'{D().name}: ' + r['say'] if len(devs) > 1 and D().name not in r['say'] else r['say']}
+
+def ask_pc(text):
+    t = ' ' + ' '.join(words(text)) + ' '
     if re.search(r" (don t|dont|do not|never) ", t): return ask_ai(text, "I heard a \"don't\" in there, so I did nothing. Tell me just what to do.")
-    if re.search(r' (done for the night|good ?night|going to bed) ', t): return {'say': ASKS['night'], 'confirm': 'night'}
+    if re.search(r' (done for the night|good ?night|going to bed) ', t): return sure('night')
     for pat, act in ((r' (shut ?down|turn (it |my pc |the pc |my computer )?off|power off) ', 'shutdown'), (r' (restart|reboot) ', 'restart')):
-        if re.search(pat, t): return {'say': f'{"Shut down" if act == "shutdown" else "Restart"} your main PC?', 'confirm': act}
+        if re.search(pat, t): return sure(act)
     ids, rest = find(text)
     on = re.search(r' (turn (it |my pc |the pc |my computer )?on|wake|start up|boot|power on|on my way|heading home|coming home) ', t)
     asked = re.split(r' (?:open|launch|load) ', rest, maxsplit=1)
@@ -336,14 +370,45 @@ def stats():
     if temps: s['temp'] = round(max(temps))
     return s
 
+def pair(b):
+    """Add another PC, using the one-time code shown on that PC's own screen."""
+    ip, code = str(b.get('ip', '')).strip(), re.sub(r'\D', '', str(b.get('code', '')))
+    try: a = ipaddress.ip_address(ip)
+    except ValueError: raise ValueError('Type the address shown on that PC, like 192.168.4.30.')
+    if a.version != 4 or a.is_loopback and not TEST or not any(a in n for n in NETS): raise ValueError('That is not a home network address.')
+    port = int(os.environ.get('PCREMOTE_PAIRPORT', 8765))
+    r = urllib.request.Request(f'http://{ip}:{port}/api/pair', json.dumps({'code': code}).encode())
+    try:
+        with urllib.request.urlopen(r, timeout=6) as x: j = json.load(x)
+        got = {'main_key': str(j['key']), 'main_name': str(j['name'])[:40]}
+    except urllib.error.HTTPError as e: raise ValueError('That code is wrong or has run out. Get a new one on that PC.' if e.code != 404 else 'Update PC Remote on that PC first.')
+    except (OSError, ValueError, KeyError): raise ValueError('Could not reach that PC. Check it is on and on your home network.')
+    with lock:
+        old = next((d for d in devs if d.c['main_key'] == got['main_key']), None)
+        if old: old.c.update(main_ip=ip, port=port); save(); return old.c['id'], old.name
+        if len(devs) >= 8: raise ValueError('That is the most PCs you can add.')
+        label = str(b.get('label', '')).strip()[:30] or got['main_name']
+        if label.lower() in [d.name.lower() for d in devs]: raise ValueError('You already have a PC with that name.')
+        c = {'id': secrets.token_hex(4), 'label': label, 'main_ip': ip, 'main_mac': '', 'port': port, 'apps': [], 'groups': [], 'nicknames': {}, **got}
+        cfg['devices'].append(c); d = Dev(c); devs.append(d); save()
+    threading.Thread(target=poll, args=(d,), daemon=True).start()
+    return c['id'], label
+
+def forget():
+    d = D()
+    if d is devs[0]: raise ValueError('Your first PC cannot be removed.')
+    with lock: d.gone = True; devs.remove(d); cfg['devices'].remove(d.c); save()
+
 def settings(b):
+    label = str(b.get('label', '')).strip()[:30] or D().name
+    if label.lower() in [d.name.lower() for d in devs if d is not D()]: raise ValueError('You already have a PC with that name.')
     ip, mac = str(b.get('ip', '')).strip(), str(b.get('mac', '')).strip()
     if ipaddress.ip_address(ip).version != 4 or not ipaddress.ip_address(ip).is_private: raise ValueError('That is not a home network address.')
     if len(re.sub('[^0-9a-fA-F]', '', mac)) != 12: raise ValueError('That MAC address does not look right.')
-    known, nick = {a['id'] for a in cfg.get('apps', [])}, {}
+    known, nick = {a['id'] for a in D().c.get('apps', [])}, {}
     for k, v in list(dict(b.get('nicknames', {})).items())[:50]:
         if str(k).strip() and v in known: nick[str(k).strip()[:40]] = v
-    with lock: cfg.update(main_ip=ip, main_mac=mac, nicknames=nick, alerts=bool(b.get('alerts'))); save()
+    with lock: D().c.update(label=label, main_ip=ip, main_mac=mac, nicknames=nick); cfg['alerts'] = bool(b.get('alerts')); save()
 
 class H(http.server.BaseHTTPRequestHandler):
     timeout = 10
@@ -357,17 +422,24 @@ class H(http.server.BaseHTTPRequestHandler):
         if not any(ipaddress.ip_address(self.client_address[0]) in n for n in NETS): self.out(403, {'error': 'Not allowed'}); return False
         if need and not hmac.compare_digest(self.headers.get('X-Key', '').encode(), KEY.encode()): self.out(401, {'error': 'Wrong key'}); return False
         return True
+    def pick(self):
+        """The page says which PC it is showing. Never fall back to a different PC than the one asked for."""
+        i = self.headers.get('X-Device', '')
+        ctx.dev = next((d for d in devs if d.c['id'] == i), None) if i else devs[0]
+        if ctx.dev is None: self.out(400, {'error': 'That PC was removed.', 'gone': True}); return False
+        return True
     def do_GET(self):
         p = self.path.split('?')[0]
         if p == '/': return self.ok(False) and self.out(200, open(os.path.join(DIR, 'page.html'), 'rb').read(), 'text/html')
         if p == '/icon.png': return self.ok(False) and self.out(200, open(os.path.join(DIR, 'icon.png'), 'rb').read(), 'image/png')
         if not self.ok(): return
         if p != '/api/status': return self.out(404, {'error': 'Not found'})
-        d = seen['data'] or {}
-        self.out(200, {'name': cfg.get('main_name') or 'Main PC', 'online': bool(d), 'version': VERSION, 'main_version': d.get('version'), 'updateFailed': number('update-failed') or d.get('updateFailed', 0), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': cfg.get('apps', []), 'groups': cfg.get('groups', []),
-                       'job': dict(job), 'server': stats(), 'settings': {'ip': cfg['main_ip'], 'mac': cfg.get('main_mac', ''), 'nicknames': cfg.get('nicknames', {}), 'alerts': bool(cfg.get('alerts')), 'topic': cfg['ntfy'], 'ai': ', then '.join(dict.fromkeys(p['name'] for p in providers()))}})
+        if not self.pick(): return
+        d = D().seen['data'] or {}
+        self.out(200, {'name': D().name, 'device': D().c['id'], 'devices': [{'id': d.c['id'], 'name': d.name, 'online': d.seen['data'] is not None} for d in devs], 'paused': d.get('paused'), 'online': bool(d), 'version': VERSION, 'main_version': d.get('version'), 'updateFailed': number('update-failed') or d.get('updateFailed', 0), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': D().c.get('apps', []), 'groups': D().c.get('groups', []),
+                       'job': dict(D().job), 'server': stats(), 'settings': {'ip': D().c['main_ip'], 'mac': D().c.get('main_mac', ''), 'nicknames': D().c.get('nicknames', {}), 'alerts': bool(cfg.get('alerts')), 'topic': cfg['ntfy'], 'ai': ', then '.join(dict.fromkeys(p['name'] for p in providers()))}})
     def do_POST(self):
-        if not self.ok(): return
+        if not self.ok() or not self.pick(): return
         try:
             n = int(self.headers.get('Content-Length', 0))
             if self.path == '/api/voice':
@@ -395,10 +467,12 @@ class H(http.server.BaseHTTPRequestHandler):
             elif p == '/api/testalert':
                 if not cfg.get('alerts'): raise ValueError('Turn alerts on and save first.')
                 notify('Alerts are working.'); r = {'say': 'Sent. Check your phone.'}
-            elif p == '/api/groups': r = helper('groups', {'groups': b.get('groups', [])}); seen['data'] = helper('status'); cfg['groups'] = seen['data']['groups']; save()
+            elif p == '/api/groups': r = helper('groups', {'groups': b.get('groups', [])}); D().seen['data'] = helper('status'); D().c['groups'] = D().seen['data']['groups']; save()
+            elif p == '/api/pair': i, n = pair(b); r = {'say': f'{n} added.', 'device': i}
+            elif p == '/api/forget': forget(); r = {'say': 'Removed.'}
             elif p == '/api/settings': settings(b); r = {'say': 'Saved.'}
             elif p == '/api/stopjob':
-                with lock: job['id'] += 1; job.update(busy=False, text='')
+                with lock: D().job['id'] += 1; D().job.update(busy=False, text='')
                 r = {'say': 'Cancelled.'}
             elif p == '/api/server-restart':
                 r = {'say': 'Restarting the server. Back in a minute or two.'}
@@ -410,6 +484,6 @@ class H(http.server.BaseHTTPRequestHandler):
 
 if __name__ == '__main__':
     save()
-    threading.Thread(target=poll, daemon=True).start()
+    for d in devs: threading.Thread(target=poll, args=(d,), daemon=True).start()
     threading.Thread(target=watch_server, daemon=True).start()
     http.server.ThreadingHTTPServer(('0.0.0.0', int(os.environ.get('PCREMOTE_PORT', 8770))), H).serve_forever()

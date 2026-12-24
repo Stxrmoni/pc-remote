@@ -53,6 +53,12 @@ To use it away from home, install [Tailscale](https://tailscale.com) on the serv
 
 Waking from fully off usually needs an ethernet cable, Wake-on-LAN turned on in the BIOS and Fast Startup turned off. **2 - Install** can handle the Windows settings.
 
+## More than one PC
+
+With the server set up, you can switch between several PCs at the top of the page. On the extra PC, run **2 - Install**, **3 - Choose apps**, then **4 - Connect phone** and choose **2** for a one-time code. On your phone, tap **Add a PC** and enter it.
+
+**Only add someone else's PC if they agree.** They choose which apps are allowed and set their own trackpad PIN. An icon near their clock shows that PC Remote is running, and they can use it to pause remote control or cancel a shutdown. Activity alerts only cover your first PC.
+
 ## Hey Siri
 
 With the server set up, make an iPhone shortcut with these steps: **Dictate Text**, **Get Contents of URL**, **Get Dictionary Value** (`say`) and **Speak Text**. In PC Remote, **Settings > Hey Siri setup** has the address and key. Use method POST, a header named `X-Key` with your key, and a JSON body with a text field named `text` set to the dictated text.

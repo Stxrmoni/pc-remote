@@ -75,7 +75,7 @@ namespace PCR {
   }
 }
 '@
-$script:TestVol = 40
+$script:TestVol = 40; $script:Paused = $false; $script:Tray = $null
 if (-not $Test) {
   Add-Type -AssemblyName System.Windows.Forms
   Add-Type -TypeDefinition $Win
@@ -89,6 +89,38 @@ function Press-Key([byte]$k, [int]$times = 1) {
     [PCR.Native]::keybd_event($k, 0, 1, [UIntPtr]::Zero)
     [PCR.Native]::keybd_event($k, 0, 3, [UIntPtr]::Zero)
   }
+}
+# ---- Tray icon, so whoever is at this PC can see PC Remote, pause it, or stop a shutdown.
+function Start-Tray {
+  if ($Test) { return }
+  try {
+    Add-Type -AssemblyName System.Drawing
+    $n = New-Object Windows.Forms.NotifyIcon
+    $bmp = New-Object Drawing.Bitmap (Join-Path $Dir 'icon.png')
+    $small = New-Object Drawing.Bitmap $bmp, 32, 32
+    $n.Icon = [Drawing.Icon]::FromHandle($small.GetHicon()); $bmp.Dispose()
+    $n.Text = 'PC Remote is on'
+    $m = New-Object Windows.Forms.ContextMenuStrip
+    $script:PauseItem = $m.Items.Add('Pause remote control')
+    $script:PauseItem.add_Click({
+      $script:Paused = -not $script:Paused; $script:Token = ''; $script:Pending = $null; $script:Night = $null; $script:NightMsg = ''
+      $script:PauseItem.Text = $(if ($script:Paused) { 'Turn remote control back on' } else { 'Pause remote control' })
+      $script:Tray.Text = $(if ($script:Paused) { 'PC Remote is paused' } else { 'PC Remote is on' })
+    })
+    $c = $m.Items.Add('Cancel shutdown'); $c.add_Click({ $script:Pending = $null; $script:Night = $null; $script:NightMsg = '' })
+    $n.ContextMenuStrip = $m; $n.Visible = $true; $script:Tray = $n
+  } catch { Log "tray icon not available: $_"; $script:Tray = $null }
+}
+function Tell($text) { if ($script:Tray) { try { $script:Tray.ShowBalloonTip(8000, 'PC Remote', $text, 'Info') } catch {} } }
+function Run-Tray { if ($script:Tray) { try { [Windows.Forms.Application]::DoEvents() } catch { Log "tray stopped: $_"; $script:Tray = $null } } }
+# ---- Adding this PC to someone's PC Remote: a one-time code made on this PC's own screen.
+$PairFile = Join-Path $Dir 'pair-code.txt'
+function Use-PairCode([string]$code) {
+  if (-not (Test-Path $PairFile)) { return $false }
+  $want, $until, $left = (Get-Content $PairFile -Raw).Trim() -split ':'
+  if ([DateTime]::UtcNow.Ticks -gt [long]$until -or [int]$left -le 0) { Remove-Item $PairFile; return $false }
+  if ($code -ceq $want) { Remove-Item $PairFile; return $true }
+  [IO.File]::WriteAllText($PairFile, "${want}:${until}:$([int]$left - 1)"); return $false
 }
 # ---- Updates: only from the fixed GitHub address above, only when asked, and only if every file matches its listed hash.
 function Get-Bytes($path) {
@@ -238,9 +270,9 @@ function Open-Item($a) {
 }
 function Do-Action($name) {
   switch ($name) {
-    'shutdown' { $script:Pending = @{ Kind='shutdown'; At=(Get-Date).AddSeconds(15) } }
-    'restart'  { $script:Pending = @{ Kind='restart';  At=(Get-Date).AddSeconds(15) } }
-    'night'    { Start-Night }
+    'shutdown' { Tell 'Shutting down in 15 seconds. Right-click this icon to cancel.'; $script:Pending = @{ Kind='shutdown'; At=(Get-Date).AddSeconds(15) } }
+    'restart'  { Tell 'Restarting in 15 seconds. Right-click this icon to cancel.'; $script:Pending = @{ Kind='restart';  At=(Get-Date).AddSeconds(15) } }
+    'night'    { Tell 'Closing apps, then shutting down. Right-click this icon to cancel.'; Start-Night }
     'cancel'   { $script:Pending = $null; $script:Night = $null; $script:NightMsg = '' }
     'lock'     { if (-not $Test) { [void][PCR.Native]::LockWorkStation() } }
     'sleep'    { $script:Pending = @{ Kind='sleep'; At=(Get-Date).AddSeconds(2) } }
@@ -301,8 +333,15 @@ function Handle($client) {
     $s.Write($hb, 0, $hb.Length); $s.Write($b, 0, $b.Length); $s.Flush(); return
   }
   if (-not $path.StartsWith('/api/')) { Send-Json $s 404 @{ error='Not found' }; return }
+  if ($method -eq 'POST' -and $path -eq '/api/pair') {
+    $c = ''; try { $c = [string]([Text.Encoding]::UTF8.GetString($ms.ToArray(), $end + 4, $len) | ConvertFrom-Json).code } catch {}
+    if (Use-PairCode $c) { Log 'added to a PC Remote server'; Tell 'This PC was added to PC Remote.'; Send-Json $s 200 @{ key=$Key; name=[Environment]::MachineName } }
+    else { Send-Json $s 403 @{ error='Wrong or expired code' } }
+    return
+  }
   if ([string]$hd['x-key'] -cne $Key) { Send-Json $s 401 @{ error='Wrong key' }; return }
 
+  if ($script:Paused -and $method -eq 'POST' -and $path -notlike '/api/update*') { Send-Json $s 400 @{ error='Remote control is paused on that PC.' }; return }
   $body = $null
   if ($len -gt 0) {
     try { $body = [Text.Encoding]::UTF8.GetString($ms.ToArray(), $end + 4, $len) | ConvertFrom-Json }
@@ -315,7 +354,7 @@ function Handle($client) {
     if ($script:Pending) { $p = @{ kind=$script:Pending.Kind; seconds=[int][Math]::Max(0, ($script:Pending.At - (Get-Date)).TotalSeconds) } }
     Send-Json $s 200 @{
       name = [Environment]::MachineName; pending = $p; volume = (Get-Vol); night = @{ busy=[bool]$script:Night; text=$script:NightMsg }
-      version = $Version; updateFailed = $(try { [int](Get-Content (Join-Path $Dir 'update-failed.txt') -Raw -ErrorAction Stop) } catch { 0 })
+      paused = $script:Paused; version = $Version; updateFailed = $(try { [int](Get-Content (Join-Path $Dir 'update-failed.txt') -Raw -ErrorAction Stop) } catch { 0 })
       downloads = $script:Downloads; pin = (Test-Path $PinFile)
       apps = [object[]]@($apps | ForEach-Object { @{ id=$_.id; name=$_.name } })
       groups = [object[]]@(Read-List 'groups.json' 'groups' | ForEach-Object { @{ id=$_.id; name=$_.name; apps=[object[]]@($_.apps) } })
@@ -341,7 +380,8 @@ function Handle($client) {
     Send-Json $s 200 @{ ok=$true }; return
   }
   if ($method -eq 'POST' -and $path -eq '/api/unlock') {
-    $r = Unlock ([string]$body.pin); Send-Json $s $(if ($r.error) { 400 } else { 200 }) $r; return
+    $r = Unlock ([string]$body.pin); if ($r.token) { Tell 'The trackpad is being used from a phone.' }
+    Send-Json $s $(if ($r.error) { 400 } else { 200 }) $r; return
   }
   if ($method -eq 'POST' -and $path -eq '/api/input') {
     if (-not $script:Token -or [string]$body.token -cne $script:Token -or (Get-Date) -gt $script:TokenUntil) { Send-Json $s 400 @{ error='Enter your PIN again.' }; return }
@@ -372,6 +412,7 @@ function Handle($client) {
 $listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Any), $Port
 try { $listener.Start() } catch { Log "Could not start (already running?): $_"; exit 1 }
 Log "started on port $Port"
+Start-Tray
 $waiting = New-Object Collections.ArrayList
 while ($true) {
   try {
@@ -383,7 +424,7 @@ while ($true) {
       } elseif (((Get-Date) - $w.T).TotalSeconds -gt 10) { $waiting.Remove($w); $w.C.Close() }
     }
     if (-not $Test) { [PCR.In]::LetGo() }
-    Run-Restart; Run-Night; Run-Pending; Watch-Downloads
+    Run-Tray; Run-Restart; Run-Night; Run-Pending; Watch-Downloads
   } catch { Log "loop error: $_" }
   Start-Sleep -Milliseconds $(if (((Get-Date) - $script:LastInput).TotalSeconds -lt 3) { 5 } else { 60 })
 }

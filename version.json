@@ -1,24 +1,25 @@
 {
- "version": 3,
+ "version": 4,
  "notes": [
-  "Smoother trackpad with drag, momentum scrolling, a speed setting and click buttons",
-  "Tapping quickly no longer zooms the page"
+  "Control several PCs and switch between them",
+  "Say which PC you mean, like 'open Spotify on my brother's PC'",
+  "An icon near the clock on each PC can pause remote control"
  ],
  "main": {
-  "helper.ps1": "1c568dd2ab46fccfbe888f58a71b34069e0adb86f14b38ffb996c07e67179896",
-  "page.html": "5bae5a3ffa53cf4bb575aa20608b9efd6debce22c76084272dd4d6b14457ea76",
+  "helper.ps1": "7db36194c3088eccb378987667436d4c276dc78559f634cbe31c83dd8e67a834",
+  "page.html": "77e715bed9354508b1044c1cf677b186a3e7df9a6de1701d13950bcd92d7c474",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
   "addapps.ps1": "d6d91cd94aa2bb9256e0ffa1b14519060c1f9eaff6682bdd268f6301f237f752",
   "games.ps1": "61d87b139208c30e5a9e95efb8aa35a481f5567d5415657a55d6da734b386913",
-  "pair.ps1": "f12af7e628ec0b2242abac98a32f20437d234c5d4c67c5eeb442dec92d58707e",
+  "pair.ps1": "25413361a1001a32329f6327479c892bfba25b0582a0febb13f7d7a1056159a1",
   "pair-template.html": "7edcb06b94adc53ae34e459d44dd12a54bb155969880e65e3a2b66167ee0bea4",
   "pin.ps1": "c257ba757e2cbe3ee4a2b8ee56d36ffc82e480ae8b0489052066cc0215b596b3",
-  "version.txt": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2"
+  "version.txt": "7de1555df0c2700329e815b93b32c571c3ea54dc967b89e81ab73b9972b72d1d"
  },
  "server": {
-  "server.py": "bc2ffd351c2a46c3a74eb5b67f6287c7e623cd817f099fe3a3ce604240ab3671",
-  "page.html": "5bae5a3ffa53cf4bb575aa20608b9efd6debce22c76084272dd4d6b14457ea76",
+  "server.py": "670ceaa021d7fc68eb30f015745a5143332a827371bbf8e4933b80f4698b9f76",
+  "page.html": "77e715bed9354508b1044c1cf677b186a3e7df9a6de1701d13950bcd92d7c474",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
-  "version.txt": "1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2"
+  "version.txt": "7de1555df0c2700329e815b93b32c571c3ea54dc967b89e81ab73b9972b72d1d"
  }
 }
