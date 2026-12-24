@@ -1,27 +1,23 @@
 {
- "version": 9,
+ "version": 10,
  "notes": [
-  "New iPhone-style layout with tabs, switches and real app icons",
-  "Does every part of a request, like 'join VC1, play Christmas hits and open Minecraft', and says if an app isn't approved",
-  "Tap a recent request to do it again",
-  "More to say: 'turn it up', 'volume fifty', 'turn off the music'",
-  "Lots of bug fixes"
+  "Themes: Forest, Midnight, Grape, Ember, Christmas, Black, Light, or match your phone. Pick one in the More tab"
  ],
  "main": {
   "helper.ps1": "0f845ca99ded29c60584b80931345e5ba8ac7710782203e7c7537db8489848f7",
-  "page.html": "e78032129d560846c5753f4c8bf17c721208148489a4595f320a8c9ecc96f87c",
+  "page.html": "eb003c1e34313f0c72c0b415cb3764e5acac42900a2c2cb506fcc8282a8a0d15",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
   "addapps.ps1": "d6d91cd94aa2bb9256e0ffa1b14519060c1f9eaff6682bdd268f6301f237f752",
   "games.ps1": "61d87b139208c30e5a9e95efb8aa35a481f5567d5415657a55d6da734b386913",
   "pair.ps1": "25413361a1001a32329f6327479c892bfba25b0582a0febb13f7d7a1056159a1",
   "pair-template.html": "7edcb06b94adc53ae34e459d44dd12a54bb155969880e65e3a2b66167ee0bea4",
   "pin.ps1": "23c6f15874737ece7b8ae9dee3c45062ff6197764e2f2bb472b30a549150951c",
-  "version.txt": "2e6d31a5983a91251bfae5aefa1c0a19d8ba3cf601d0e8a706b4cfa9661a6b8a"
+  "version.txt": "917df3320d778ddbaa5c5c7742bc4046bf803c36ed2b050f30844ed206783469"
  },
  "server": {
   "server.py": "d0024aac0bc8c7f0a05c71bebc2f42e081c967f019968e1c73142a08569fd4fc",
-  "page.html": "e78032129d560846c5753f4c8bf17c721208148489a4595f320a8c9ecc96f87c",
+  "page.html": "eb003c1e34313f0c72c0b415cb3764e5acac42900a2c2cb506fcc8282a8a0d15",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
-  "version.txt": "2e6d31a5983a91251bfae5aefa1c0a19d8ba3cf601d0e8a706b4cfa9661a6b8a"
+  "version.txt": "917df3320d778ddbaa5c5c7742bc4046bf803c36ed2b050f30844ed206783469"
  }
 }
