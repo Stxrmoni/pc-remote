@@ -271,6 +271,24 @@ def ai(text):
             print(f'{p["name"]} failed: {type(e).__name__} {getattr(e, "code", "")}', flush=True)
     return None
 
+def hear(audio, kind):
+    """Turn a short voice recording into text with Groq's free speech model."""
+    key = (cfg.get('ai') or {}).get('groq_key')
+    if not key: raise ValueError('Voice needs a Groq key. Run install.sh on the server again to add one.')
+    ext = next((e for k, e in (('mp4', 'mp4'), ('webm', 'webm'), ('ogg', 'ogg'), ('mpeg', 'mp3'), ('wav', 'wav')) if k in kind), 'mp4')
+    hint = ', '.join([a['name'] for a in cfg.get('apps', [])] + [g['name'] for g in cfg.get('groups', [])] + list(cfg.get('nicknames', {})))
+    edge = 'pcr' + secrets.token_hex(12); body = b''
+    for k, v in (('model', 'whisper-large-v3-turbo'), ('language', 'en'), ('temperature', '0'), ('prompt', ('Turn on my PC and open ' + hint)[:500])):
+        body += f'--{edge}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+    body += f'--{edge}\r\nContent-Disposition: form-data; name="file"; filename="voice.{ext}"\r\nContent-Type: audio/{ext}\r\n\r\n'.encode() + audio + f'\r\n--{edge}--\r\n'.encode()
+    r = urllib.request.Request(PROVIDERS[0]['url'] + '/audio/transcriptions', body, {'Authorization': 'Bearer ' + key, 'User-Agent': 'pc-remote/1.0', 'Content-Type': 'multipart/form-data; boundary=' + edge})
+    try:
+        with urllib.request.urlopen(r, timeout=30) as x: return str(json.load(x)['text']).strip()[:500]
+    except urllib.error.HTTPError as e:
+        print('Groq speech failed:', e.code, flush=True)
+        raise ValueError({401: 'Groq did not accept your key.', 429: 'You have hit the free voice limit. Try again in a minute.'}.get(e.code, 'Groq could not understand that recording.'))
+    except (OSError, ValueError, KeyError): raise ValueError('Could not reach Groq for voice.')
+
 def ask_ai(text, fallback):
     r = ai(text)
     if r is None: return {'say': fallback}
@@ -352,6 +370,13 @@ class H(http.server.BaseHTTPRequestHandler):
         if not self.ok(): return
         try:
             n = int(self.headers.get('Content-Length', 0))
+            if self.path == '/api/voice':
+                if not 0 < n <= 5_000_000: return self.out(413, {'error': 'That recording is too long.'})
+                heard = hear(self.rfile.read(n), self.headers.get('Content-Type', ''))
+                if not re.search(r'\w', heard): return self.out(200, {'heard': '', 'say': 'I did not hear anything.'})
+                try: r = ask(heard)
+                except (Offline, Refused, ValueError) as e: r = {'say': str(e)}
+                return self.out(200, {**r, 'heard': heard})
             if not 0 < n <= 65536: return self.out(413, {'error': 'Bad size'})
             b = json.loads(self.rfile.read(n))
             if not isinstance(b, dict): raise ValueError('Bad request')

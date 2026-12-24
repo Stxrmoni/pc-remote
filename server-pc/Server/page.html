@@ -19,11 +19,12 @@ input[type=range]{width:100%;height:44px;accent-color:#74d99f;margin:0}
 #tp{width:100vw;max-width:none;height:100dvh;max-height:none;border-radius:0;margin:0;padding:14px;background:#14181d}#tp[open]{display:flex;flex-direction:column;gap:10px}
 #pad{flex:1;min-height:160px;background:#252c34;border-radius:16px;touch-action:none;display:grid;place-items:center;text-align:center;color:#a3afbb;padding:16px;user-select:none;-webkit-user-select:none}
 #keys{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}#keys button{padding:6px;min-height:48px;font-size:15px}
+#mic.rec{background:#8a2f2f;font-weight:600}
 </style></head><body>
 <h1 id="name">PC Remote</h1><p id="state" role="status">Connecting...</p>
 <button class="main" id="wake" style="width:100%;margin-top:16px;display:none">Turn on</button>
 <div id="job" style="display:none;background:#252c34;border-radius:12px;padding:14px;margin-top:16px;align-items:center;justify-content:space-between;gap:10px"><span></span><button id="stop">Stop</button></div>
-<form id="ask" class="sv" style="margin-top:16px"><div style="display:flex;gap:8px"><input type="text" id="say" maxlength="500" placeholder="Turn on my PC and open..." aria-label="Tell your PC what to do" autocomplete="off"><button class="main" style="flex:none;min-width:64px;white-space:nowrap">Go</button></div></form><p id="reply" role="status" style="margin:8px 0 0;color:#a3afbb"></p>
+<form id="ask" class="sv" style="margin-top:16px"><div style="display:flex;gap:8px"><input type="text" id="say" maxlength="500" placeholder="Turn on my PC and open..." aria-label="Tell your PC what to do" autocomplete="off"><button class="main" style="flex:none;min-width:64px;white-space:nowrap">Go</button></div><button type="button" id="mic" style="width:100%;margin-top:8px">Talk</button></form><p id="reply" role="status" style="margin:8px 0 0;color:#a3afbb"></p>
 <div id="upd" style="display:none;background:#252c34;border-radius:12px;padding:14px;margin-top:16px"><b>Update available</b><ul id="un" style="margin:8px 0 12px;padding-left:20px"></ul><button class="main" id="ub" style="width:100%">Update</button></div>
 <div id="count"><span></span><button data-a="cancel">Cancel</button></div>
 <h2>Launch buttons</h2><div id="groups"></div><button class="quiet" id="new">Make a launch button</button>
@@ -45,7 +46,7 @@ input[type=range]{width:100%;height:44px;accent-color:#74d99f;margin:0}
 <script>
 const $=q=>document.querySelector(q);let key=location.hash.slice(1),S=null,edit=null,t;
 try{if(key)localStorage.setItem('k',key);else key=localStorage.getItem('k')||''}catch(e){}
-function say(m){$('#msg').textContent=m;$('#msg').style.display='block';clearTimeout(t);t=setTimeout(()=>$('#msg').style.display='none',3500)}
+function say(m){(document.querySelector('dialog[open]')||document.body).append($('#msg'));$('#msg').textContent=m;$('#msg').style.display='block';clearTimeout(t);t=setTimeout(()=>$('#msg').style.display='none',3500)}
 async function api(p,b){const r=await fetch('/api/'+p,{method:b?'POST':'GET',headers:{'X-Key':key},body:b?JSON.stringify(b):undefined,signal:AbortSignal.timeout(p=='ask'?90000:30000)});
  if(r.status==401)throw Error('This phone is not connected. Scan the code on your PC again.');const j=await r.json();if(!r.ok)throw Error(j.error);return j}
 const mk=(txt,c,f)=>{const b=document.createElement('button');b.textContent=txt;b.className=c;b.onclick=f;return b};
@@ -70,8 +71,22 @@ $('#del').onclick=()=>put(S.groups.filter((_,i)=>i!=edit));$('#dlg form').onsubm
 const post=async(p,b)=>{try{const r=await api(p,b);if(r.say)say(r.say);load();return r}catch(e){say(e.message)}};
 $('#wake').onclick=()=>post('wake',{});$('#stop').onclick=()=>{busy=false;post('stopjob',{})};
 $('#srvr').onclick=()=>confirm('Restart the server PC? Anything it runs will stop for a minute or two.')&&post('server-restart',{});
-$('#ask').onsubmit=async e=>{e.preventDefault();const q=$('#say').value.trim();if(!q)return;$('#reply').textContent='Thinking...';try{const r=await api('ask',{text:q});$('#reply').textContent=r.say;$('#say').value='';
- if(r.confirm){if(confirm(r.say)){await api('action',{action:r.confirm});$('#reply').textContent=r.confirm=='night'?'OK, closing your apps first.':'OK, 15 seconds to cancel.'}else $('#reply').textContent='Left it alone.'}load()}catch(x){$('#reply').textContent=x.message}};
+async function answer(r){$('#reply').textContent=(r.heard?'"'+r.heard+'" ':'')+r.say;if(r.confirm){if(confirm(r.say)){await api('action',{action:r.confirm});$('#reply').textContent=r.confirm=='night'?'OK, closing your apps first.':'OK, 15 seconds to cancel.'}else $('#reply').textContent='Left it alone.'}load()}
+$('#ask').onsubmit=async e=>{e.preventDefault();const q=$('#say').value.trim();if(!q)return;$('#reply').textContent='Thinking...';try{const r=await api('ask',{text:q});$('#say').value='';await answer(r)}catch(x){$('#reply').textContent=x.message}};
+// Voice: tap to talk. It sends when you go quiet, tap again, or after 20 seconds.
+let rec=null,starting=false;
+function speak(s){try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(s);u.lang='en-AU';speechSynthesis.speak(u)}catch(e){}}
+$('#mic').onclick=async()=>{if(rec){rec.stop();return}if(starting)return;
+ if(!window.isSecureContext||!navigator.mediaDevices||!window.MediaRecorder)return say('Voice needs the secure https address from Tailscale.');
+ starting=true;speak('');let st,ac;try{ac=new(window.AudioContext||window.webkitAudioContext)();ac.resume();st=await navigator.mediaDevices.getUserMedia({audio:true})}catch(e){starting=false;if(ac)ac.close();return say('PC Remote needs permission to use your microphone.')}
+ const type=['audio/mp4','audio/webm'].find(x=>MediaRecorder.isTypeSupported(x)),parts=[];let tick;const m=new MediaRecorder(st,type?{mimeType:type}:{});
+ m.ondataavailable=e=>e.data.size&&parts.push(e.data);
+ m.onstop=async()=>{clearInterval(tick);st.getTracks().forEach(x=>x.stop());ac.close();rec=null;const b=$('#mic');b.className='';b.textContent='Working...';b.disabled=true;$('#reply').textContent='Thinking...';
+  try{const r=await fetch('/api/voice',{method:'POST',headers:{'X-Key':key,'Content-Type':m.mimeType||'audio/mp4'},body:new Blob(parts),signal:AbortSignal.timeout(120000)}),j=await r.json();if(!r.ok)throw Error(j.error);speak(j.say);await answer(j)}catch(e){$('#reply').textContent=e.message}
+  b.disabled=false;b.textContent='Talk'};
+ const an=ac.createAnalyser(),d=new Uint8Array(an.fftSize);ac.createMediaStreamSource(st).connect(an);let t0=Date.now(),loud=0;
+ rec=m;starting=false;m.start();$('#mic').className='rec';$('#mic').textContent='Listening... tap to send';
+ tick=setInterval(()=>{an.getByteTimeDomainData(d);let p=0;for(const v of d)p=Math.max(p,Math.abs(v-128));if(p>12)loud=Date.now();if(m.state=='recording'&&((loud&&Date.now()-loud>1600)||Date.now()-t0>20000))m.stop()},100)};
 function nick(k,v){const d=document.createElement('div');d.style.cssText='display:flex;gap:8px;margin-bottom:8px';const i=document.createElement('input');i.type='text';i.placeholder='my music';i.value=k;i.setAttribute('aria-label','Nickname');const s=document.createElement('select');s.setAttribute('aria-label','App');s.style.width='50%';S.apps.forEach(a=>s.add(new Option(a.name,a.id,false,a.id==v)));d.append(i,s);$('#nk').append(d)}
 $('#set').onclick=()=>{if(!S)return;$('#sip').value=S.settings.ip;$('#smac').value=S.settings.mac;$('#sal').checked=S.settings.alerts;$('#stp').textContent='In the free ntfy app, subscribe to: '+S.settings.topic;$('#sai').textContent=S.settings.ai?'AI for vaguer requests: '+S.settings.ai+'. They get your request and your app, button and nickname names.':'AI: off. Requests use app names and nicknames.';$('#nk').replaceChildren();Object.entries(S.settings.nicknames).forEach(([k,v])=>nick(k,v));$('#sd').showModal()};
 $('#nadd').onclick=()=>nick('','');$('#scan').onclick=()=>$('#sd').close();$('#sd form').onsubmit=e=>e.preventDefault();

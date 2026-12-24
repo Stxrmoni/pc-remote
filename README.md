@@ -57,6 +57,16 @@ Waking from fully off usually needs an ethernet cable, Wake-on-LAN turned on in 
 
 With the server set up, make an iPhone shortcut with these steps: **Dictate Text**, **Get Contents of URL**, **Get Dictionary Value** (`say`) and **Speak Text**. In PC Remote, **Settings > Hey Siri setup** has the address and key. Use method POST, a header named `X-Key` with your key, and a JSON body with a text field named `text` set to the dictated text.
 
+## Voice
+
+Tap **Talk** and say what you want. It needs a free Groq key, and your phone only allows the microphone on a secure address. On the server, run:
+
+```bash
+sudo tailscale serve --bg 8770
+```
+
+Then open the `https://...ts.net` address it shows, with `/#` and your key on the end. Recordings are sent to Groq to be turned into text.
+
 ## Updates
 
 PC Remote checks this repo and shows a button when there's a new version. Nothing installs until you tap **Update**. Each file is checked against the published list, and the previous version comes back if the new one won't start. If you fork this, change the update address in `helper.ps1` and `server.py`.
