@@ -71,7 +71,7 @@ try {
   $s2 = (Api 'status').Content | ConvertFrom-Json; Check 'notices a finished game' (@($s2.loading).Count -eq 0 -and $s2.downloads -gt $was) "$was to $($s2.downloads)"
   # Bigger AI control
   function Smart($b) { try { (Api 'do' $b).Content | ConvertFrom-Json } catch { $r = New-Object IO.StreamReader $_.Exception.Response.GetResponseStream(); $r.ReadToEnd() | ConvertFrom-Json } }
-  $docs = [Environment]::GetFolderPath('MyDocuments'); $keep = Join-Path $docs 'keepme.txt'; Set-Content $keep 'KEEP'; Set-Content (Join-Path $docs 'maths [1] homework.txt') 'x'; Set-Content (Join-Path $docs 'danger.bat') "del `"$keep`""
+  $docs = [Environment]::GetFolderPath('MyDocuments'); $keep = Join-Path $docs 'keepme.txt'; Set-Content $keep 'KEEP'; [IO.File]::WriteAllText((Join-Path $docs 'maths [1] homework.txt'), 'x'); Set-Content (Join-Path $docs 'danger.bat') "del `"$keep`""
   $al = (Smart @{ do='apps' }).apps; Check 'lists installed apps, minus risky ones' ($al.Count -gt 3 -and -not ($al | Where-Object { $_.name -match 'PowerShell|Command Prompt|Registry|Disk Cleanup|Uninstall' })) "$($al.Count): $((($al | Select-Object -First 5) | ForEach-Object { $_.name }) -join ', ')"
   $f = (Smart @{ do='find'; name='maths homework'; how='any' }).files; Check 'finds a file' ($f.Count -eq 1 -and $f[0].name -eq 'maths [1] homework.txt') $f[0].name
   $r = Smart @{ do='file'; name=$f[0].id }; Start-Sleep 2; Check 'opens a file with odd letters' ($r.say -match '^Opened' -and [bool](Get-Process notepad -ErrorAction SilentlyContinue)) $r.say
