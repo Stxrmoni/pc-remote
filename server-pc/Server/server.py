@@ -160,7 +160,7 @@ def to_desk(ev):
         try: p.stdin.write(json.dumps(ev) + '\n'); p.stdin.flush()
         except OSError: raise ValueError('The trackpad could not start on the server PC.')
 
-TUNE = re.compile(r'https://music\.youtube\.com/(watch\?(v=[\w-]{11}&list=RDAMVM[\w-]{11}|list=[\w-]{10,80})|search\?q=[\w%+.-]{1,400})')
+TUNE = re.compile(r'https://music\.youtube\.com/(watch\?(v=[\w-]{11}&list=RDAMVM[\w-]{11}|list=[\w-]{10,80})|search\?q=[\w%+.-]{1,400})|stremio:///(detail/(movie|series)/tt\d{5,10}(/tt\d{5,10}(:\d{1,3}:\d{1,4})?)?|search\?search=[\w%.-]{1,400})', re.A)
 lockout = {'fails': 0, 'until': 0, 'token': '', 'ends': 0}
 def unlock_here(pin):
     f = os.path.join(DIR, 'pin.txt')
@@ -187,7 +187,7 @@ def local(path, b):
             except (ValueError, KeyError) as e: bad.append(f'{nm.get(i, "an app")} ({e})')
         return {'opened': ok, 'failed': bad}
     if path == 'play':
-        if not TUNE.fullmatch(b['url']): raise ValueError('Not a music link')
+        if not TUNE.fullmatch(b['url']): raise ValueError('Not a music or Stremio link')
         if TEST: return {'ok': True}
         r = run('systemd-run', '--user', '--quiet', '--collect', '-p', 'KillMode=process', 'xdg-open', b['url'])
         if r is None or r.returncode: raise ValueError('Could not open the music.')
@@ -406,12 +406,36 @@ def find_tune(q):
     return look
 YT = os.environ.get('PCREMOTE_YT', 'https://www.googleapis.com/youtube/v3')
 
+def find_show(q, season=0, ep=0):
+    """Find a movie, show or episode with Stremio's own free title search."""
+    kinds = ['series'] if season or re.search(r'\b(show|series)\b', q, re.I) else ['movie'] if re.search(r'\b(movie|film)\b', q, re.I) else ['movie', 'series']
+    q = re.sub(r'\s+', ' ', re.sub(r'\b(the )?(movie|film|show|series)\b', ' ', q, flags=re.I)).strip()[:100] or q[:100]
+    plain, best = ' '.join(words(q)), None
+    for k in kinds:
+        try:
+            r = urllib.request.Request(f'{CINEMETA}/catalog/{k}/top/search={urllib.parse.quote(q, safe="")}.json', headers={'User-Agent': 'pc-remote/1.0'})
+            with urllib.request.urlopen(r, timeout=10) as x: got = json.load(x)['metas'][:6]
+        except (OSError, ValueError, KeyError): continue
+        for n, m in enumerate(got):
+            t = ' '.join(words(str(m.get('name', ''))))
+            score = (0 if t == plain else 1 if t.startswith(plain) or plain in t else 2, n)
+            if re.fullmatch(r'tt\d{5,10}', str(m.get('id', '')), re.A) and (best is None or score < best[0]): best = (score, k, m)
+    if not best or best[0][0] == 2: return 'stremio:///search?search=' + urllib.parse.quote(q, safe='')[:400], q, 'look'
+    _, k, m = best; i = m['id']; what = f'{str(m["name"])[:80]} ({str(m.get("releaseInfo") or "")[:4]} {"movie" if k == "movie" else "series"})'.replace('( ', '(')
+    u = f'stremio:///detail/{k}/{i}'
+    if k == 'movie': u += f'/{i}'
+    elif season: ep = ep or 1; u += f'/{i}:{season}:{ep}'; what += f', season {season} episode {ep}'
+    return u, what, 'watch'
+CINEMETA = os.environ.get('PCREMOTE_CINEMETA', 'https://v3-cinemeta.strem.io')
+
 def play(q):
     tune = find_tune(q); on = online(); r = start([], tune)
     if on: return r
     return r[:-1] + f', then playing {tune[1]}.'
 def play_now(tune):
     helper('play', {'url': tune[0]}, timeout=10)
+    if tune[2] == 'watch': return f'Opened {tune[1]} in Stremio. ' + ('Pick an episode.' if 'series' in tune[1] and 'season' not in tune[1] else 'Pick a stream to start it.')
+    if tune[2] == 'look': return f'Opened a Stremio search for {tune[1]}.'
     return f'Playing {tune[1]}.' if tune[2] else f'Opened a search for {tune[1]}. Tap a song to play it.' + ('' if cfg.get('yt_key') else ' Add a free YouTube key in Settings to have it play by itself.')
 
 def start(ids, tune=None):
@@ -452,13 +476,14 @@ def leftover(t):
 
 def find(text):
     """Match app names, launch buttons and nicknames in plain speech. Longest names win."""
-    t = ' ' + ' '.join(words(text)) + ' '
+    split = lambda x: re.sub(r'(?<=[a-z])(?=\d)|(?<=\d)(?=[a-z])', ' ', ' '.join(words(x)))  # so "vc1" matches "VC 1"
+    t = ' ' + split(text) + ' '
     opts = []
     for a in D().c.get('apps', []):
-        w = words(a['name']); opts.append((' '.join(w), [a['id']]))
+        w = split(a['name']).split(); opts.append((' '.join(w), [a['id']]))
         if len(w) > 1: opts.append((' '.join(x for x in w if x not in FILLER), [a['id']]))
-    for g in D().c.get('groups', []): opts.append((' '.join(words(g['name'])), g['apps']))
-    for k, v in D().c.get('nicknames', {}).items(): opts.append((' '.join(words(k)), [v]))
+    for g in D().c.get('groups', []): opts.append((split(g['name']), g['apps']))
+    for k, v in D().c.get('nicknames', {}).items(): opts.append((split(k), [v]))
     ids = []
     for n, i in sorted(opts, key=lambda o: -len(o[0])):
         if n and f' {n} ' in t:
@@ -477,21 +502,38 @@ def providers():
     c = cfg.get('ai') or {}
     return [p for p in PROVIDERS if c.get('on') and (not p['key'] or c.get(p['key']))]
 
+def num(v):
+    try: return max(0, min(999, int(v or 0)))
+    except (ValueError, TypeError): return 0
+
+def extra(got): return find_show(*got[3]) if got[3] else find_tune(got[2]) if got[2] else None
+
 def ai(text):
     """Ask a free online AI. It can only choose from the approved names below, and its answer is checked."""
     opts = {a['name']: [a['id']] for a in D().c.get('apps', [])}
     opts.update({'button: ' + g['name']: g['apps'] for g in D().c.get('groups', [])})
     nick = '; '.join(f'"{k}" means {n[0]}' for k, v in D().c.get('nicknames', {}).items() if (n := names([v])))
-    schema = {'type': 'object', 'required': ['open', 'action', 'music'], 'additionalProperties': False, 'properties': {
-        'open': {'type': 'array', 'items': {'type': 'string', 'enum': list(opts) or ['none']}}, 'action': {'type': 'string', 'enum': ['none', *ACTS]}, 'music': {'type': 'string'}}}
+    schema = {'type': 'object', 'required': ['open', 'action', 'music', 'watch', 'season', 'episode'], 'additionalProperties': False, 'properties': {
+        'open': {'type': 'array', 'items': {'type': 'string', 'enum': list(opts) or ['none']}}, 'action': {'type': 'string', 'enum': ['none', *ACTS]}, 'music': {'type': 'string'}, 'watch': {'type': 'string'}, 'season': {'type': 'integer'}, 'episode': {'type': 'integer'}}}
     sysm = ('You control a home PC. For the request, pick what to open and at most one action. Pick only things that clearly fit it. '
             'People use slang and short names: r6 is Rainbow Six Siege, vc is a Discord voice channel, a sesh is a gaming session. '
             'Respect "do not". If nothing fits, use an empty list and "none". The PC wakes by itself if something is opened. '
             'If they want particular music, an artist or a mood played, put a short search in "music" and do not also open a music app; otherwise "music" is "". Playing a game means opening it. '
-            'Reply with only JSON like {"open": ["exact name"], "action": "none", "music": ""}. '
+            'If they want to watch a particular movie or TV show, put just its title in "watch", with season and episode numbers or 0, and do not also open Stremio; otherwise "watch" is "". '
+            'Reply with only JSON like {"open": ["exact name"], "action": "none", "music": "", "watch": "", "season": 0, "episode": 0}. '
             f'Things you can open: {json.dumps(list(opts))}. Actions: {json.dumps(["none", *ACTS])}. ' + (nick and 'Nicknames: ' + nick))
+    # The backup only takes 1,000 characters in total, so it gets short instructions and as many names as fit.
+    brief = ('Control a PC. Reply only JSON: {"open":[],"action":"none","music":"","watch":"","season":0,"episode":0}. '
+             'open: names copied from List, only ones they want. music: search words if they want music (then do not open a music app). '
+             'watch: title if they want a movie or show, with season/episode (then do not open Stremio). Playing a game = open it. '
+             'Slang: r6 = Rainbow Six Siege, vc = voice channel. action: none, ' + ', '.join(ACTS) + '. List: ')
+    short = {}
+    for n in sorted(opts, key=lambda n: not n.startswith('button: ')):
+        k = n.replace('button: ', '')[:26].strip()
+        if k not in short and len(brief) + len(' | '.join([*short, k])) + len(text[:200]) < 940: short[k] = opts[n]
     for p in providers():
-        body = {'model': p['model'], 'temperature': 0, 'max_tokens': 1000, 'messages': [{'role': 'system', 'content': sysm}, {'role': 'user', 'content': text}]}
+        lean = not p['strict']; names_ok = short if lean else opts
+        body = {'model': p['model'], 'temperature': 0, 'max_tokens': 1000, 'messages': [{'role': 'system', 'content': brief + ' | '.join(short) if lean else sysm}, {'role': 'user', 'content': text[:200] if lean else text}]}
         if p['strict']: body['response_format'] = {'type': 'json_schema', 'json_schema': {'name': 'pc', 'strict': True, 'schema': schema}}
         head = {'Content-Type': 'application/json', 'User-Agent': 'pc-remote/1.0'}
         if p['key']: head['Authorization'] = 'Bearer ' + cfg['ai'][p['key']]
@@ -501,9 +543,9 @@ def ai(text):
             d = json.loads(t[t.index('{'):t.rindex('}') + 1])
             ids = []
             for n in d['open'][:8]:
-                for i in opts.get(n, []):
+                for i in names_ok.get(n, []):
                     if i not in ids: ids.append(i)
-            return ids, d.get('action') if d.get('action') in ACTS else 'none', str(d.get('music') or '').strip()[:120]
+            return ids, d.get('action') if d.get('action') in ACTS else 'none', str(d.get('music') or '').strip()[:120], (str(d['watch']).strip()[:100], num(d.get('season')), num(d.get('episode'))) if str(d.get('watch') or '').strip() else None
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
             print(f'{p["name"]} failed: {type(e).__name__} {getattr(e, "code", "")}', flush=True)
     return None
@@ -529,9 +571,9 @@ def hear(audio, kind):
 def ask_ai(text, fallback):
     r = ai(text)
     if r is None: return {'say': fallback}
-    ids, act, music = r
+    ids, act, music, show = r
     if ACTS.get(act) in ASKS: return sure(ACTS[act])
-    if ids or music or act == 'turn_on': return {'say': start(ids, find_tune(music) if music else None)}
+    if ids or music or show or act == 'turn_on': return {'say': start(ids, extra(r))}
     if act != 'none': helper('action', {'action': ACTS[act]}); return {'say': 'Done: ' + act.replace('_', ' ') + '.'}
     return {'say': 'I could not match that to anything I can do. Try naming an app.'}
 
@@ -559,9 +601,19 @@ def ask_pc(text):
     for pat, act in ((r' (shut ?down|turn (it |my pc |the pc |my computer )?off|power off) ', 'shutdown'), (r' (restart|reboot) ', 'restart')):
         if re.search(pat, t): return sure(act)
     ids, rest = find(text)
+    w = re.search(r' watch (?:some |the movie |the show )?(.+?)(?: (?:on|in) (?:stremio|my pc|the pc|pc))?(?: please)? $', t)
+    if w:
+        got = ai(text)
+        if got and got[3]: return {'say': start(got[0], extra(got))}
+        q = w[1]; e = re.search(r' ?(?:season |s)(\d{1,2}) ?(?:(?:episode |ep |e)(\d{1,3}))?', q)
+        if got is None or not got[0]:
+            tune = find_show((q[:e.start()] + q[e.end():]).strip() or q, int(e[1]), int(e[2] or 0)) if e else find_show(q)
+            on = online(); r = start([], tune); return {'say': r if on else r[:-1] + f', then opening {tune[1]}.'}
+        return {'say': start(got[0])}
     m = re.search(r' play (?!pause )(?:me |us )?(?:some )?(.+?)(?: on (?:youtube music|youtube|spotify|my pc|the pc|pc))?(?: please)? $', t)
     if m and (not ids or re.search(r' on (youtube music|youtube|spotify)( please)? $', t)):
         got = ai(text)
+        if got and got[3]: return {'say': start(got[0], extra(got))}
         if got is None or got[2] or not got[0]: return {'say': play((got and got[2]) or m[1])}
         return {'say': start(got[0])}
     on = re.search(r' (turn (it |my pc |the pc |my computer )?on|wake|start up|boot|power on|on my way|heading home|coming home) ', t)
@@ -571,7 +623,8 @@ def ask_pc(text):
         got = ai(text)
         if got and ACTS.get(got[1]) not in ASKS:
             ids += [i for i in got[0] if i not in ids]
-            if got[2]: return {'say': start(ids, find_tune(got[2]))}
+            if got[2] or got[3]: return {'say': start(ids, extra(got))}
+        if got is None and m and not find(m[1].split(' and ')[0])[0]: return {'say': start(ids, find_tune(m[1].split(' and ')[0]))}  # both halves, even if the AI is down
     if ids or on:
         return {'say': start(ids)}
     for w, a, s in (('lock', 'lock', 'Locked.'), ('sleep', 'sleep', 'Going to sleep.'), ('mute', 'mute', 'Mute toggled.'), ('louder', 'volup', 'Volume up.'), ('quieter', 'voldown', 'Volume down.')):

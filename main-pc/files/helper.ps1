@@ -375,10 +375,10 @@ function Handle($client) {
     return
   }
   if ($method -eq 'POST' -and $path -eq '/api/play') {
-    # Only YouTube Music songs, playlists and searches.
+    # Only YouTube Music and Stremio pages.
     $u = [string]$body.url
-    if ($u -notmatch '\Ahttps://music\.youtube\.com/(watch\?(v=[A-Za-z0-9_-]{11}&list=RDAMVM[A-Za-z0-9_-]{11}|list=[A-Za-z0-9_-]{10,80})|search\?q=[A-Za-z0-9_%+.-]{1,400})\z') { Send-Json $s 400 @{ error='Not a music link' }; return }
-    if ($Test) { Log "TEST play $u" } else { Start-Process $u; Log 'playing music' }
+    if ($u -notmatch '\Ahttps://music\.youtube\.com/(watch\?(v=[A-Za-z0-9_-]{11}&list=RDAMVM[A-Za-z0-9_-]{11}|list=[A-Za-z0-9_-]{10,80})|search\?q=[A-Za-z0-9_%+.-]{1,400})\z' -and $u -notmatch '\Astremio:///(detail/(movie|series)/tt[0-9]{5,10}(/tt[0-9]{5,10}(:[0-9]{1,3}:[0-9]{1,4})?)?|search\?search=[A-Za-z0-9_%.-]{1,400})\z') { Send-Json $s 400 @{ error='Not a music or Stremio link' }; return }
+    if ($Test) { Log "TEST play $u" } else { Start-Process $u; Log 'opened music or Stremio' }
     Send-Json $s 200 @{ ok=$true }; return
   }
   if ($method -eq 'POST' -and $path -eq '/api/volume') {

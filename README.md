@@ -67,6 +67,10 @@ The server appears next to your other PCs. On an Ubuntu desktop with someone sig
 
 Say or type "play Christmas hits". It opens a YouTube Music search, or starts playing if you add a free YouTube Data API key in Settings. Searches are sent to Google.
 
+## Watching something
+
+Say "watch Elf" or "watch Stranger Things season 2 episode 3" and [Stremio](https://www.stremio.com) opens at that title. You still pick a stream, because its desktop app has no link that starts playing by itself.
+
 ## Hey Siri
 
 With the server set up, make an iPhone shortcut with these steps: **Dictate Text**, **Get Contents of URL**, **Get Dictionary Value** (`say`) and **Speak Text**. In PC Remote, **Settings > Hey Siri setup** has the address and key. Use method POST, a header named `X-Key` with your key, and a JSON body with a text field named `text` set to the dictated text.

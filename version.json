@@ -1,12 +1,12 @@
 {
- "version": 5,
+ "version": 6,
  "notes": [
-  "Control the server PC too: apps, volume, trackpad and keyboard",
-  "Say 'play Christmas hits' to play music",
-  "Optional: install updates by themselves"
+  "Say 'watch Elf' or 'watch The Office season 2 episode 5' to open it in Stremio",
+  "Does several things at once, like joining a voice channel and playing music",
+  "The backup AI works with long app lists"
  ],
  "main": {
-  "helper.ps1": "cdad57bbef0cb6fd9b8ec1496390515e88eabc22a60b1cbc1c6f9d9c3fa07a1d",
+  "helper.ps1": "09fb67d8e94c0be436e81cb8f6121f8ca19299e75c71a796c13a71907a0f171d",
   "page.html": "ce4721f737a1ea9e1d3a4a4e6ad3f776baeba7d314a80672147e4f9fa07d953a",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
   "addapps.ps1": "d6d91cd94aa2bb9256e0ffa1b14519060c1f9eaff6682bdd268f6301f237f752",
@@ -14,12 +14,12 @@
   "pair.ps1": "25413361a1001a32329f6327479c892bfba25b0582a0febb13f7d7a1056159a1",
   "pair-template.html": "7edcb06b94adc53ae34e459d44dd12a54bb155969880e65e3a2b66167ee0bea4",
   "pin.ps1": "c257ba757e2cbe3ee4a2b8ee56d36ffc82e480ae8b0489052066cc0215b596b3",
-  "version.txt": "f0b5c2c2211c8d67ed15e75e656c7862d086e9245420892a7de62cd9ec582a06"
+  "version.txt": "06e9d52c1720fca412803e3b07c4b228ff113e303f4c7ab94665319d832bbfb7"
  },
  "server": {
-  "server.py": "37ded17811a797f5a4d7d3464b122449e632aec34c71fe71b98910067e2ef48e",
+  "server.py": "e821bfe880ee38e6c2e288cb39aeb903f867941819f2dde4fff7bddb3086be05",
   "page.html": "ce4721f737a1ea9e1d3a4a4e6ad3f776baeba7d314a80672147e4f9fa07d953a",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
-  "version.txt": "f0b5c2c2211c8d67ed15e75e656c7862d086e9245420892a7de62cd9ec582a06"
+  "version.txt": "06e9d52c1720fca412803e3b07c4b228ff113e303f4c7ab94665319d832bbfb7"
  }
 }
