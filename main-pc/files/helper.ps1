@@ -204,6 +204,20 @@ namespace PCR {
       if (DwmGetWindowAttribute(h, 9, out b, 16) == 0) { x -= b.L - a.L; y -= b.T - a.T; w += (b.L - a.L) + (a.Rt - b.Rt); t += (b.T - a.T) + (a.B - b.B); }
       SetWindowPos(h, IntPtr.Zero, x, y, w, t, 0x0004); Front(hl);
     }
+    [StructLayout(LayoutKind.Sequential)] struct GTI { public int cb, flags; public IntPtr active, focus, capture, menu, move, caret; public R rc; }
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint t, ref GTI g);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint ms, out IntPtr r);
+    // Older text boxes: returns the program, the kind of box, and "ok", "readonly" or "selected".
+    public static string[] Box() {
+      IntPtr fg = GetForegroundWindow(); uint pid = 0; GetWindowThreadProcessId(fg, out pid); string[] no = new string[] { pid.ToString(), "", "" };
+      GTI g = new GTI(); g.cb = Marshal.SizeOf(typeof(GTI)); if (fg == IntPtr.Zero || IsIconic(fg) || !GetGUIThreadInfo(0, ref g) || g.focus == IntPtr.Zero) { if (fg == IntPtr.Zero || IsIconic(fg)) no[0] = "0"; return no; }
+      StringBuilder c = new StringBuilder(100); GetClassName(g.focus, c, 100); no[1] = c.ToString(); string k = no[1].ToLowerInvariant();
+      if (k != "edit" && k.IndexOf("richedit") < 0) return no;
+      if ((GetWindowLong(g.focus, -16) & 0x800) != 0) { no[2] = "readonly"; return no; }
+      IntPtr s; if (SendMessageTimeout(g.focus, 0xB0, IntPtr.Zero, IntPtr.Zero, 2, 500, out s) == IntPtr.Zero) return no;
+      long v = s.ToInt64() & 0xFFFFFFFF; no[2] = (v & 0xFFFF) == (v >> 16) && v != 0xFFFFFFFF ? "ok" : "selected"; return no;
+    }
     // Looks for files by name. Gives up after a set time, and never follows links to other places.
     public static List<string> Find(string[] roots, string[] want, string[] ext, int ms, int max) {
       List<string> r = new List<string>(); Queue<string> q = new Queue<string>(); HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -453,19 +467,24 @@ $Safe = $Kinds.picture + $Kinds.video + $Kinds.audio + $Kinds.document + @('.ble
 $Pages = @{ settings=''; display='display'; sound='sound'; bluetooth='bluetooth'; wifi='network-wifi'; network='network'; background='personalization-background'; colours='colors'; themes='themes'; 'night light'='nightlight'; notifications='notifications'; power='powersleep'; storage='storagesense'; mouse='mousetouchpad'; keyboard='typing'; printers='printers'; updates='windowsupdate'; 'default apps'='defaultapps'; apps='appsfeatures'; startup='startupapps'; time='dateandtime'; language='regionlanguage'; privacy='privacy'; gaming='gaming-gamebar'; 'game mode'='gaming-gamemode'; taskbar='taskbar'; 'lock screen'='lockscreen'; accessibility='easeofaccess-display'; about='about'; vpn='network-vpn'; camera='privacy-webcam'; microphone='privacy-microphone' }
 function Test-TextBox {
   # Typing somewhere that is not a text box can trigger shortcuts, and some shortcuts delete things.
+  $no = 'Click in a text box on your PC first.'; $sel = 'Some text is selected, and typing would replace it. Click once in the box first.'
   try {
     Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-    $f = [Windows.Automation.AutomationElement]::FocusedElement; if (-not $f) { return 'Click in a text box on your PC first.' }
-    $pn = (Get-Process -Id $f.Current.ProcessId).ProcessName
-    if ($pn -match '^(cmd|powershell|powershell_ise|pwsh|WindowsTerminal|conhost|OpenConsole|wsl|bash|mintty|regedit|mmc|explorer)$') { return "I don't type into that kind of window." }
-    $o = $null; $v = $f.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$o); $ro = if ($v) { $o.Current.IsReadOnly } else { $true }
-    $k = $f.Current.ControlType; $t = $null; $hasText = $f.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$t)
-    $look = "text box check: $pn $($k.ProgrammaticName) value=$v readonly=$ro text=$hasText"
-    if ($v -and $ro) { Log $look; return 'Click in a text box on your PC first.' }
-    if (-not ($k -eq [Windows.Automation.ControlType]::Edit -or ($k -eq [Windows.Automation.ControlType]::Document -and ($v -or $pn -match '^(notepad|winword|wordpad)$')))) { Log $look; return 'Click in a text box on your PC first.' }
-    # Typing over selected text would replace it.
-    if ($hasText) { foreach ($r in @($t.GetSelection())) { if ($r.GetText(2)) { return 'Some text is selected, and typing would replace it. Click once in the box first.' } } }
-    return ''
+    $look = ''
+    for ($try = 0; $try -lt 3; $try++) {   # browsers only describe their page after being asked once
+      if ($try) { Start-Sleep -Milliseconds 350 }
+      $w = [PCR.Wnd]::Box(); if ($w[0] -eq '0') { return $no }
+      $pn = (Get-Process -Id ([int]$w[0])).ProcessName
+      if ($pn -match '^(cmd|powershell|powershell_ise|pwsh|WindowsTerminal|conhost|OpenConsole|wsl|bash|mintty|putty|regedit|mmc|explorer|Taskmgr)$') { return "I don't type into that kind of window." }
+      if ($w[2] -eq 'ok') { return '' }; if ($w[2] -eq 'selected') { return $sel }; if ($w[2] -eq 'readonly') { return $no }
+      $f = [Windows.Automation.AutomationElement]::FocusedElement; if (-not $f -or $f.Current.ProcessId -ne [int]$w[0]) { $look = "$pn focus is elsewhere"; continue }
+      $o = $null; $t = $null; $v = $f.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$o); $hasText = $f.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$t)
+      $k = $f.Current.ControlType.ProgrammaticName; $look = "$pn $k value=$v text=$hasText class=$($w[1])"
+      if (-not $v -or $o.Current.IsReadOnly -or $k -notmatch 'Edit|Document|ComboBox|Group') { continue }
+      if ($hasText) { foreach ($r in @($t.GetSelection())) { if ($r.GetText(2)) { return $sel } } }
+      return ''
+    }
+    Log "text box check: $look"; return $no
   } catch { Log "text box check: $_"; return 'I could not tell if a text box is ready, so I did not type.' }
 }
 function Invoke-Smart($b) {
