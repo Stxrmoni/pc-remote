@@ -63,6 +63,12 @@ With the server set up, you can switch between several PCs at the top of the pag
 
 The server appears next to your other PCs. On an Ubuntu desktop with someone signed in, your phone can open apps, change the volume and use the trackpad. Set a PIN in `~/pc-remote/pin.txt` on the server first. Choosing apps and using the trackpad both need it. Shutting the server down is left out on purpose, because everything else runs through it.
 
+## Teaching it
+
+Say "when I say game time, open Siege and join VC1", or tap **Teach it**. You can also write a few things it should know about you, which are sent to Groq with vaguer requests.
+
+Built-in commands include pause, next song, "volume 40", "google how to tie a tie" and "shut down in 30 minutes".
+
 ## Playing music
 
 Say or type "play Christmas hits". It opens a YouTube Music search, or starts playing if you add a free YouTube Data API key in Settings. Searches are sent to Google.

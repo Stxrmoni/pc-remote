@@ -279,6 +279,8 @@ function Do-Action($name) {
     'volup'    { if (-not $Test) { Press-Key 0xAF 3 } }
     'voldown'  { if (-not $Test) { Press-Key 0xAE 3 } }
     'mute'     { if (-not $Test) { Press-Key 0xAD } }
+    'next'     { if (-not $Test) { Press-Key 0xB0 } }
+    'prev'     { if (-not $Test) { Press-Key 0xB1 } }
     'playpause'{ if (-not $Test) { Press-Key 0xB3 } }
     default    { return $false }
   }
@@ -375,9 +377,9 @@ function Handle($client) {
     return
   }
   if ($method -eq 'POST' -and $path -eq '/api/play') {
-    # Only YouTube Music and Stremio pages.
+    # Only YouTube, YouTube Music, Stremio and Google search pages.
     $u = [string]$body.url
-    if ($u -notmatch '\Ahttps://music\.youtube\.com/(watch\?(v=[A-Za-z0-9_-]{11}&list=RDAMVM[A-Za-z0-9_-]{11}|list=[A-Za-z0-9_-]{10,80})|search\?q=[A-Za-z0-9_%+.-]{1,400})\z' -and $u -notmatch '\Astremio:///(detail/(movie|series)/tt[0-9]{5,10}(/tt[0-9]{5,10}(:[0-9]{1,3}:[0-9]{1,4})?)?|search\?search=[A-Za-z0-9_%.-]{1,400})\z') { Send-Json $s 400 @{ error='Not a music or Stremio link' }; return }
+    if ($u -notmatch '\Ahttps://music\.youtube\.com/(watch\?(v=[A-Za-z0-9_-]{11}&list=RDAMVM[A-Za-z0-9_-]{11}|list=[A-Za-z0-9_-]{10,80})|search\?q=[A-Za-z0-9_%+.-]{1,400})\z' -and $u -notmatch '\Ahttps://www\.youtube\.com/(watch\?v=[A-Za-z0-9_-]{11}(&list=UU[A-Za-z0-9_-]{22})?|results\?search_query=[A-Za-z0-9_%+.-]{1,400})\z' -and $u -notmatch '\Ahttps://www\.google\.com/search\?q=[A-Za-z0-9_%+.-]{1,400}\z' -and $u -notmatch '\Astremio:///(detail/(movie|series)/tt[0-9]{5,10}(/tt[0-9]{5,10}(:[0-9]{1,3}:[0-9]{1,4})?)?|search\?search=[A-Za-z0-9_%.-]{1,400})\z') { Send-Json $s 400 @{ error='Not an allowed link' }; return }
     if ($Test) { Log "TEST play $u" } else { Start-Process $u; Log 'opened music or Stremio' }
     Send-Json $s 200 @{ ok=$true }; return
   }

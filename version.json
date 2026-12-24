@@ -1,25 +1,26 @@
 {
- "version": 6,
+ "version": 7,
  "notes": [
-  "Say 'watch Elf' or 'watch The Office season 2 episode 5' to open it in Stremio",
-  "Does several things at once, like joining a voice channel and playing music",
-  "The backup AI works with long app lists"
+  "Teach it your own phrases: 'when I say game time, open Siege and join VC1'",
+  "Ask for a YouTuber on YouTube and it plays their newest video",
+  "New: pause, next song, volume 40, google something, shut down in 30 minutes",
+  "Understands more, like 'siege' or 'jump on with the guys'"
  ],
  "main": {
-  "helper.ps1": "09fb67d8e94c0be436e81cb8f6121f8ca19299e75c71a796c13a71907a0f171d",
-  "page.html": "ce4721f737a1ea9e1d3a4a4e6ad3f776baeba7d314a80672147e4f9fa07d953a",
+  "helper.ps1": "290047d8c26bfedf0bff49264d49c663e91d28b547c661e1e327a42bd492ccfc",
+  "page.html": "10f093bcd6faea7559cbd9bb0e8e4d2a073202d1e921ddc769546ba5a9945d2e",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
   "addapps.ps1": "d6d91cd94aa2bb9256e0ffa1b14519060c1f9eaff6682bdd268f6301f237f752",
   "games.ps1": "61d87b139208c30e5a9e95efb8aa35a481f5567d5415657a55d6da734b386913",
   "pair.ps1": "25413361a1001a32329f6327479c892bfba25b0582a0febb13f7d7a1056159a1",
   "pair-template.html": "7edcb06b94adc53ae34e459d44dd12a54bb155969880e65e3a2b66167ee0bea4",
   "pin.ps1": "c257ba757e2cbe3ee4a2b8ee56d36ffc82e480ae8b0489052066cc0215b596b3",
-  "version.txt": "06e9d52c1720fca412803e3b07c4b228ff113e303f4c7ab94665319d832bbfb7"
+  "version.txt": "10159baf262b43a92d95db59dae1f72c645127301661e0a3ce4e38b295a97c58"
  },
  "server": {
-  "server.py": "e821bfe880ee38e6c2e288cb39aeb903f867941819f2dde4fff7bddb3086be05",
-  "page.html": "ce4721f737a1ea9e1d3a4a4e6ad3f776baeba7d314a80672147e4f9fa07d953a",
+  "server.py": "a75c7bc4301861056482825d571d665bc363d5195315f7e0364afe74f25e01f2",
+  "page.html": "10f093bcd6faea7559cbd9bb0e8e4d2a073202d1e921ddc769546ba5a9945d2e",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
-  "version.txt": "06e9d52c1720fca412803e3b07c4b228ff113e303f4c7ab94665319d832bbfb7"
+  "version.txt": "10159baf262b43a92d95db59dae1f72c645127301661e0a3ce4e38b295a97c58"
  }
 }
