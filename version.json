@@ -1,27 +1,25 @@
 {
- "version": 13,
+ "version": 14,
  "notes": [
-  "Scroll wheel on the trackpad",
-  "Understands more: 'shut down Discord', 'is Siege open', 'turn my PC off when Siege is done', 'shut down at 10:30 pm'",
-  "Never acts straight away when you say 'when' or 'if'",
-  "Change which PCs a phone can use",
-  "Extra security and bug fixes"
+  "AI control: open any app, find files, arrange windows, make notes and type for you. Turn it on in the More tab",
+  "It has no way to delete, move or replace files",
+  "Opens apps that aren't approved, once AI control is on"
  ],
  "main": {
-  "helper.ps1": "d84ea5ebfa2e599e5f1af0ea7bbb804e2d6c2e1e3785c789f7b11c9da1573710",
-  "page.html": "8314ddc51c21577e06cc2ecb0ca0e7cc90f1ca5ecd88fcc7a29771c4d40d16d3",
+  "helper.ps1": "8f6f25659f7d42331d4edacfb40cb66ac6a5746ad0c42d784238287acd008eae",
+  "page.html": "1c4b2038a28028e94014f0a30cae3411fad93ba09ab70ba31b174429384a02a7",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
   "addapps.ps1": "d6d91cd94aa2bb9256e0ffa1b14519060c1f9eaff6682bdd268f6301f237f752",
   "games.ps1": "61d87b139208c30e5a9e95efb8aa35a481f5567d5415657a55d6da734b386913",
   "pair.ps1": "25413361a1001a32329f6327479c892bfba25b0582a0febb13f7d7a1056159a1",
   "pair-template.html": "7edcb06b94adc53ae34e459d44dd12a54bb155969880e65e3a2b66167ee0bea4",
   "pin.ps1": "23c6f15874737ece7b8ae9dee3c45062ff6197764e2f2bb472b30a549150951c",
-  "version.txt": "1a252402972f6057fa53cc172b52b9ffca698e18311facd0f3b06ecaaef79e17"
+  "version.txt": "9a92adbc0cee38ef658c71ce1b1bf8c65668f166bfb213644c895ccb1ad07a25"
  },
  "server": {
-  "server.py": "490ee03b6348478a04d836b1cefd897a260ed091f76d653140e0a260282d1595",
-  "page.html": "8314ddc51c21577e06cc2ecb0ca0e7cc90f1ca5ecd88fcc7a29771c4d40d16d3",
+  "server.py": "4168089c462c0e13c82150bd28a331fee6bc491a95c9b879789112f109257cc2",
+  "page.html": "1c4b2038a28028e94014f0a30cae3411fad93ba09ab70ba31b174429384a02a7",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
-  "version.txt": "1a252402972f6057fa53cc172b52b9ffca698e18311facd0f3b06ecaaef79e17"
+  "version.txt": "9a92adbc0cee38ef658c71ce1b1bf8c65668f166bfb213644c895ccb1ad07a25"
  }
 }

@@ -83,6 +83,12 @@ Calendar links and keys stay in the server's private settings file. The printer 
 
 On a Windows PC, run **5 - Set trackpad PIN** and say yes to seeing the screen. Then tap **See screen**: tap to click, slide to scroll, hold to right-click or drag, and use two fingers to zoom. It has no sound, uses a lot of mobile data, and the PC shows a message when someone starts watching. Nothing is recorded.
 
+## AI control
+
+Off until you turn it on under **More > AI control**, and it needs screen viewing allowed on the PC. It works on your first PC, from your first phone only. It can open installed apps, find and open files, arrange windows, open Windows settings pages, make folders and notes, and type into a text box after asking you.
+
+Every job is on a fixed list in `helper.ps1`, and none of them deletes, moves, renames or replaces files. Command windows and clean-up tools are left out, and files that could run something are shown in their folder instead of opened. It only types into a text box, and won't type over selected text. Vaguer requests go to Groq as you said them. Your lists of apps and files are matched at home and aren't sent. Apps it opens can still do whatever you do in them.
+
 ## More than one phone
 
 On the first phone, open **More > Phones > Add a phone**, pick which PCs it can control, then scan the code with the other phone. Each phone has its own key and its own alerts, and you can remove one at any time. Extra phones can't change settings, see the calendar or your notes, or add other phones.
