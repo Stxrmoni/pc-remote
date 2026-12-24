@@ -9,3 +9,7 @@ $salt = New-Object byte[] 16; $r = [Security.Cryptography.RandomNumberGenerator]
 $d = New-Object Security.Cryptography.Rfc2898DeriveBytes $p, $salt, 60000
 [IO.File]::WriteAllText($f, [Convert]::ToBase64String($salt) + ':' + [Convert]::ToBase64String($d.GetBytes(32)))
 Write-Host 'PIN saved. Open Trackpad on your phone to use it.' -ForegroundColor Green
+$v = Join-Path $Dir 'screen-allowed.txt'
+$a = Read-Host "`nLet phones with this PIN also see this PC's screen? Anything open will be visible to them. (y/n)"
+if ($a -match '^y') { [IO.File]::WriteAllText($v, 'yes'); Write-Host 'Screen viewing is on. A message shows here whenever someone starts watching.' -ForegroundColor Green }
+else { if (Test-Path $v) { Remove-Item $v }; Write-Host 'Screen viewing is off.' }

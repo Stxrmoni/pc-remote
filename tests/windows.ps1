@@ -1,0 +1,46 @@
+# Runs the real helper on a real Windows PC (GitHub's test machines) and checks what it does.
+$ErrorActionPreference = 'Stop'
+$d = Join-Path $env:TEMP 'pcr'; New-Item -ItemType Directory -Force $d | Out-Null
+Copy-Item "$PSScriptRoot\..\main-pc\files\*" $d -Force
+$key = 'ab' * 32; [IO.File]::WriteAllText("$d\key.txt", $key)
+[IO.File]::WriteAllText("$d\apps.json", '{"apps":[{"id":"n","name":"Site","type":"web","target":"https://example.com"}]}')
+$salt = [byte[]](1..16); $k = New-Object Security.Cryptography.Rfc2898DeriveBytes '2468', $salt, 60000
+[IO.File]::WriteAllText("$d\pin.txt", [Convert]::ToBase64String($salt) + ':' + [Convert]::ToBase64String($k.GetBytes(32)))
+$p = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$d\helper.ps1`""
+$script:bad = 0
+function Check($name, $ok, $info = '') { Write-Host ("{0}  {1}  {2}" -f $(if ($ok) { 'PASS' } else { $script:bad++; 'FAIL' }), $name, $info) }
+function Api($path, $body) {
+  $a = @{ Uri="http://127.0.0.1:8765/api/$path"; Headers=@{ 'X-Key'=$key }; UseBasicParsing=$true; TimeoutSec=15 }
+  if ($null -ne $body) { $a.Method = 'POST'; $a.Body = (ConvertTo-Json $body -Depth 5 -Compress) }
+  Invoke-WebRequest @a
+}
+function Code($path, $body) { try { [int](Api $path $body).StatusCode } catch { [int]$_.Exception.Response.StatusCode } }
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+try {
+  $st = $null; for ($i = 0; $i -lt 60 -and -not $st; $i++) { Start-Sleep 1; try { $st = (Api 'status').Content | ConvertFrom-Json } catch {} }
+  Check 'helper starts' ($null -ne $st) "after about $i s"
+  Check 'screen off by default' (-not $st.screen)
+  Write-Host "volume reads as: $($st.volume)"
+  $t = ((Api 'unlock' @{ pin='2468' }).Content | ConvertFrom-Json).token; Check 'PIN unlocks' ([bool]$t)
+  Check 'wrong PIN refused' ((Code 'unlock' @{ pin='1111' }) -eq 400)
+  Check 'screen refused until allowed' ((Code 'screen' @{ token=$t; since=0; w=1280; q=50 }) -eq 400)
+  [IO.File]::WriteAllText("$d\screen-allowed.txt", 'yes')
+  Check 'screen refused without PIN' ((Code 'screen' @{ token='x'; since=0; w=1280; q=50 }) -eq 400)
+  $r = Api 'screen' @{ token=$t; since=0; w=1280; q=50 }
+  $img = [Drawing.Image]::FromStream((New-Object IO.MemoryStream (,[byte[]]$r.Content))); Check 'screen picture' ($img.Width -gt 400) "$($img.Width)x$($img.Height), $([int]($r.Content.Length/1kb)) KB"
+  $f = 0; $id = 0; $sw = [Diagnostics.Stopwatch]::StartNew(); while ($sw.Elapsed.TotalSeconds -lt 4) { $r = Api 'screen' @{ token=$t; since=$id; w=1280; q=50 }; $f++; if ($r.StatusCode -eq 200) { $id = [int]$r.Headers['X-Frame'] } }
+  Write-Host "screen requests answered per second: $([int]($f/4))"
+  $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+  [void](Api 'input' @{ token=$t; ev=@(@{ t='a'; x=0.25; y=0.5 }) }); Start-Sleep -Milliseconds 400; $c = [Windows.Forms.Cursor]::Position
+  Check 'tap goes to the right spot' ([Math]::Abs($c.X - $b.Width*0.25) -lt 4 -and [Math]::Abs($c.Y - $b.Height*0.5) -lt 4) "$($c.X),$($c.Y) on $($b.Width)x$($b.Height)"
+  [void](Api 'input' @{ token=$t; ev=@(@{ t='m'; x=60; y=40 }) }); Start-Sleep -Milliseconds 600; $e = [Windows.Forms.Cursor]::Position
+  Check 'trackpad moves the pointer' ($e.X -gt $c.X -and $e.Y -gt $c.Y) "$($e.X),$($e.Y)"
+  $w = New-Object Windows.Forms.Form; $w.TopMost = $true; $w.StartPosition = 'Manual'; $w.SetBounds(100, 100, 500, 300); $x = New-Object Windows.Forms.TextBox; $x.Dock = 'Fill'; $x.Multiline = $true; $w.Controls.Add($x); $w.Show(); $w.Activate(); [Windows.Forms.Application]::DoEvents()
+  $j = Start-Job { param($k, $t, $bw, $bh) Start-Sleep 1; $h = @{ 'X-Key'=$k }; $o = ConvertTo-Json @{ token=$t; ev=@(@{ t='a'; x=300/$bw; y=250/$bh }, @{ t='c'; b='l' }, @{ t='w'; w='Hi Bob!' }) } -Depth 5; (Invoke-WebRequest 'http://127.0.0.1:8765/api/input' -Method Post -Headers $h -Body $o -UseBasicParsing).StatusCode } -ArgumentList $key, $t, $b.Width, $b.Height
+  for ($i = 0; $i -lt 80 -and $x.Text -ne 'Hi Bob!'; $i++) { Start-Sleep -Milliseconds 100; [Windows.Forms.Application]::DoEvents() }
+  Check 'click and type into a window' ($x.Text -eq 'Hi Bob!') "'$($x.Text)'"; $w.Close()
+  Check 'bad link refused' ((Code 'play' @{ url='https://evil.example/' }) -eq 400)
+  $log = Get-Content "$d\log.txt" -Raw; Check 'no errors in the log' ($log -notmatch 'error|not available|stopped')
+  Write-Host "---- log`n$log"
+} finally { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+if ($script:bad) { exit 1 }

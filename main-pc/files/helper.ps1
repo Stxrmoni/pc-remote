@@ -48,6 +48,7 @@ namespace PCR {
       lock (L) { last = DateTime.UtcNow; rx += x; ry += y; if (gliding) return; gliding = true; }
       Thread t = new Thread(Glide); t.IsBackground = true; t.Start();
     }
+    public static void To(double x, double y) { Settle(); Go(Ms(0x8001, (int)Math.Round(Math.Max(0, Math.Min(1, x)) * 65535), (int)Math.Round(Math.Max(0, Math.Min(1, y)) * 65535), 0)); }
     static void Settle() { lock (L) { last = DateTime.UtcNow; Step(1.0); } }
     public static void Hold(bool down) { Settle(); if (down != held) { held = down; Go(Ms(down ? 2u : 4u, 0, 0, 0)); } }
     // If the phone drops out while dragging, let go of the button.
@@ -75,10 +76,56 @@ namespace PCR {
   }
 }
 '@
+$Scr = @'
+using System; using System.Drawing; using System.Drawing.Imaging; using System.IO; using System.Runtime.InteropServices; using System.Threading;
+namespace PCR {
+  // Takes pictures of the main screen on its own thread, only while a phone is asking for them.
+  public static class Eye {
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr w);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr w, IntPtr dc);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("gdi32.dll")] static extern int SetStretchBltMode(IntPtr dc, int m);
+    [DllImport("gdi32.dll", SetLastError=true)] static extern bool StretchBlt(IntPtr d, int x, int y, int w, int h, IntPtr s, int sx, int sy, int sw, int sh, uint op);
+    static readonly object L = new object(); static bool running; static DateTime want; static int width = 1280, quality = 50, id; static byte[] jpg; static string err = "";
+    public static void Want(int w, int q) {
+      lock (L) { want = DateTime.UtcNow; width = Math.Max(480, Math.Min(2560, w)); quality = Math.Max(20, Math.Min(85, q)); if (running) return; running = true; jpg = null; err = ""; }
+      Thread t = new Thread(Loop); t.IsBackground = true; t.Start();
+    }
+    public static int Id { get { lock (L) return id; } }
+    public static string Err { get { lock (L) return err; } }
+    public static byte[] Jpg { get { lock (L) return jpg; } }
+    static byte[] Shot(int w, int q) {
+      int W = GetSystemMetrics(0), H = GetSystemMetrics(1); if (w > W) w = W; int h = (int)((long)H * w / W);
+      using (Bitmap b = new Bitmap(w, h, PixelFormat.Format24bppRgb)) {
+        using (Graphics g = Graphics.FromImage(b)) {
+          IntPtr s = GetDC(IntPtr.Zero), d = g.GetHdc();
+          try { SetStretchBltMode(d, w == W ? 3 : 4); if (!StretchBlt(d, 0, 0, w, h, s, 0, 0, W, H, 0x40CC0020)) throw new Exception("blocked"); }
+          finally { g.ReleaseHdc(d); ReleaseDC(IntPtr.Zero, s); }
+        }
+        ImageCodecInfo c = null; foreach (ImageCodecInfo i in ImageCodecInfo.GetImageEncoders()) if (i.MimeType == "image/jpeg") c = i;
+        using (EncoderParameters p = new EncoderParameters(1)) using (MemoryStream m = new MemoryStream()) { p.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)q); b.Save(m, c, p); return m.ToArray(); }
+      }
+    }
+    static bool Same(byte[] a, byte[] b) { if (a == null || a.Length != b.Length) return false; for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false; return true; }
+    static void Loop() {
+      while (true) {
+        int w, q; lock (L) { if ((DateTime.UtcNow - want).TotalSeconds > 3) { running = false; jpg = null; return; } w = width; q = quality; }
+        DateTime t = DateTime.UtcNow;
+        try { byte[] n = Shot(w, q); lock (L) { err = ""; if (!Same(jpg, n)) { jpg = n; id++; } } }
+        catch (Exception e) { lock (L) { err = e.Message; jpg = null; } }
+        int left = 65 - (int)(DateTime.UtcNow - t).TotalMilliseconds; Thread.Sleep(left > 5 ? left : 5);
+      }
+    }
+  }
+}
+'@
+$script:Eye = $false; $script:Watched = (Get-Date).AddDays(-1); $ScreenFile = Join-Path $Dir 'screen-allowed.txt'
 $script:TestVol = 40; $script:Paused = $false; $script:Tray = $null
 if (-not $Test) {
   Add-Type -AssemblyName System.Windows.Forms
   Add-Type -TypeDefinition $Win
+  try { Add-Type -TypeDefinition $Scr -ReferencedAssemblies System.Drawing; [void][PCR.Eye]::SetProcessDPIAware(); $script:Eye = $true } catch { Log "screen view not available: $_" }
   Add-Type -Namespace PCR -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
 [DllImport("user32.dll")] public static extern bool LockWorkStation();
@@ -234,6 +281,7 @@ function Do-Input($events) {
     if ($Test) { Log "TEST input $($e.t)"; continue }
     switch ([string]$e.t) {
       'm' { [PCR.In]::Move((Clamp $e.x 2000), (Clamp $e.y 2000)) }
+      'a' { [PCR.In]::To([double]$e.x, [double]$e.y) }
       's' { [PCR.In]::Scroll((Clamp $e.y 1200)) }
       'd' { [PCR.In]::Hold($true) }
       'u' { [PCR.In]::Hold($false) }
@@ -356,7 +404,7 @@ function Handle($client) {
     if ($script:Pending) { $p = @{ kind=$script:Pending.Kind; seconds=[int][Math]::Max(0, ($script:Pending.At - (Get-Date)).TotalSeconds) } }
     Send-Json $s 200 @{
       name = [Environment]::MachineName; pending = $p; volume = (Get-Vol); night = @{ busy=[bool]$script:Night; text=$script:NightMsg }
-      paused = $script:Paused; version = $Version; updateFailed = $(try { [int](Get-Content (Join-Path $Dir 'update-failed.txt') -Raw -ErrorAction Stop) } catch { 0 })
+      paused = $script:Paused; screen = ((Test-Path $ScreenFile) -and ($Test -or $script:Eye)); version = $Version; updateFailed = $(try { [int](Get-Content (Join-Path $Dir 'update-failed.txt') -Raw -ErrorAction Stop) } catch { 0 })
       downloads = $script:Downloads; pin = (Test-Path $PinFile)
       apps = [object[]]@($apps | ForEach-Object { @{ id=$_.id; name=$_.name } })
       groups = [object[]]@(Read-List 'groups.json' 'groups' | ForEach-Object { @{ id=$_.id; name=$_.name; apps=[object[]]@($_.apps) } })
@@ -395,6 +443,22 @@ function Handle($client) {
   if ($method -eq 'POST' -and $path -eq '/api/input') {
     if (-not $script:Token -or [string]$body.token -cne $script:Token -or (Get-Date) -gt $script:TokenUntil) { Send-Json $s 400 @{ error='Enter your PIN again.' }; return }
     Do-Input $body.ev; Send-Json $s 200 @{ ok=$true }; return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/screen') {
+    if (-not $script:Token -or [string]$body.token -cne $script:Token -or (Get-Date) -gt $script:TokenUntil) { Send-Json $s 400 @{ error='Enter your PIN again.' }; return }
+    if (-not (Test-Path $ScreenFile)) { Send-Json $s 400 @{ error='Screen viewing is off on that PC.' }; return }
+    if (((Get-Date) - $script:Watched).TotalSeconds -gt 30) { Tell 'Your screen is being viewed from a phone.'; Log 'screen viewed' }
+    $script:Watched = Get-Date; $script:LastInput = Get-Date; $script:TokenUntil = (Get-Date).AddMinutes(30)
+    if ($Test) { $id = 1; $b = [IO.File]::ReadAllBytes((Join-Path $Dir 'test.jpg')) }
+    else {
+      [PCR.Eye]::Want([int]$body.w, [int]$body.q)
+      for ($i = 0; $i -lt 12 -and -not [PCR.Eye]::Jpg -and -not [PCR.Eye]::Err; $i++) { Start-Sleep -Milliseconds 25 }
+      if ([PCR.Eye]::Err) { Send-Json $s 400 @{ error='Windows is hiding the screen right now, like on the lock screen or a permission box.' }; return }
+      $id = [PCR.Eye]::Id; $b = [PCR.Eye]::Jpg
+    }
+    $code = '200 X'; if (-not $b -or $id -eq [int]$body.since) { $code = '204 X'; $b = New-Object byte[] 0 }
+    $hb = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $code`r`nContent-Type: image/jpeg`r`nX-Frame: $id`r`nCache-Control: no-store`r`nContent-Length: $($b.Length)`r`nConnection: close`r`n`r`n")
+    $s.Write($hb, 0, $hb.Length); if ($b.Length) { $s.Write($b, 0, $b.Length) }; $s.Flush(); return
   }
   if ($method -eq 'POST' -and $path -eq '/api/launch') {
     $opened = @(); $failed = @()

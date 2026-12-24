@@ -1,0 +1,14 @@
+name: Windows test
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  helper:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\windows.ps1

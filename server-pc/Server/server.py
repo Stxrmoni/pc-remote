@@ -303,6 +303,19 @@ def helper(path, body=None, timeout=3):
             pass
     raise Offline(f'{D().name} is off or not reachable.')
 
+def screen(b):
+    """Pass one picture of a PC's screen through to the phone. Nothing is saved."""
+    if D() is HERE: raise Refused('Seeing the screen only works on Windows PCs for now.')
+    body = {'token': b.get('token'), 'since': int(b.get('since', 0)), 'w': int(b.get('w', 1280)), 'q': int(b.get('q', 50))}
+    r = urllib.request.Request(f'http://{D().c["main_ip"]}:{D().c.get("port", 8765)}/api/screen', json.dumps(body).encode(), {'X-Key': D().c['main_key']})
+    try:
+        with urllib.request.urlopen(r, timeout=8) as x: return x.status, x.headers.get('X-Frame', '0'), x.read(8_000_000)
+    except urllib.error.HTTPError as e:
+        try: m = json.load(e).get('error')
+        except (ValueError, OSError, AttributeError): m = None
+        raise Refused(m or 'Could not see that screen.') from e
+    except OSError as e: raise Offline(f'{D().name} is off or not reachable.') from e
+
 def notify(text, title='PC Remote'):
     """Free phone alerts through ntfy.sh. No app names or file names are sent."""
     if not cfg.get('alerts'): return
@@ -822,7 +835,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if p != '/api/status': return self.out(404, {'error': 'Not found'})
         if not self.pick(): return
         d = D().seen['data'] or {}
-        self.out(200, {'name': D().name, 'device': D().c['id'], 'devices': [{'id': d.c['id'], 'name': d.name, 'online': d.seen['data'] is not None} for d in devs], 'paused': d.get('paused'), 'timer': max(0, int(D().timer - time.time())) if D().timer else 0, 'phrases': phrases(), 'about': cfg.get('about', ''), 'online': bool(d), 'version': VERSION, 'main_version': d.get('version'), 'updateFailed': number('update-failed') or d.get('updateFailed', 0), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': D().c.get('apps', []), 'groups': D().c.get('groups', []),
+        self.out(200, {'name': D().name, 'device': D().c['id'], 'devices': [{'id': d.c['id'], 'name': d.name, 'online': d.seen['data'] is not None} for d in devs], 'paused': d.get('paused'), 'screen': d.get('screen', False), 'timer': max(0, int(D().timer - time.time())) if D().timer else 0, 'phrases': phrases(), 'about': cfg.get('about', ''), 'online': bool(d), 'version': VERSION, 'main_version': d.get('version'), 'updateFailed': number('update-failed') or d.get('updateFailed', 0), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': D().c.get('apps', []), 'groups': D().c.get('groups', []),
                        'job': dict(D().job), 'server': stats(), 'settings': {'ip': D().c['main_ip'], 'mac': D().c.get('main_mac', ''), 'nicknames': D().c.get('nicknames', {}), 'alerts': bool(cfg.get('alerts')), 'auto': bool(cfg.get('auto_update')), 'yt': bool(cfg.get('yt_key')), 'topic': cfg['ntfy'], 'ai': ', then '.join(dict.fromkeys(p['name'] for p in providers()))}})
     def do_POST(self):
         if not self.ok() or not self.pick(): return
@@ -839,6 +852,11 @@ class H(http.server.BaseHTTPRequestHandler):
             b = json.loads(self.rfile.read(n))
             if not isinstance(b, dict): raise ValueError('Bad request')
             p = self.path
+            if p == '/api/screen':
+                code, frame, data = screen(b)
+                self.send_response(code)
+                for k, v in (('Content-Type', 'image/jpeg'), ('X-Frame', re.sub(r'\D', '', frame) or '0'), ('Cache-Control', 'no-store'), ('Content-Length', str(len(data)))): self.send_header(k, v)
+                self.end_headers(); self.wfile.write(data); return
             if p == '/api/ask':
                 try: r = ask(str(b.get('text', ''))[:500])
                 except (Offline, Refused, ValueError) as e: r = {'say': str(e)}  # so Siri can read it out
