@@ -59,6 +59,14 @@ With the server set up, you can switch between several PCs at the top of the pag
 
 **Only add someone else's PC if they agree.** They choose which apps are allowed and set their own trackpad PIN. An icon near their clock shows that PC Remote is running, and they can use it to pause remote control or cancel a shutdown. Activity alerts only cover your first PC.
 
+### Controlling the server PC
+
+The server appears next to your other PCs. On an Ubuntu desktop with someone signed in, your phone can open apps, change the volume and use the trackpad. Set a PIN in `~/pc-remote/pin.txt` on the server first. Choosing apps and using the trackpad both need it. Shutting the server down is left out on purpose, because everything else runs through it.
+
+## Playing music
+
+Say or type "play Christmas hits". It opens a YouTube Music search, or starts playing if you add a free YouTube Data API key in Settings. Searches are sent to Google.
+
 ## Hey Siri
 
 With the server set up, make an iPhone shortcut with these steps: **Dictate Text**, **Get Contents of URL**, **Get Dictionary Value** (`say`) and **Speak Text**. In PC Remote, **Settings > Hey Siri setup** has the address and key. Use method POST, a header named `X-Key` with your key, and a JSON body with a text field named `text` set to the dictated text.
@@ -77,7 +85,7 @@ Then open the `https://...ts.net:8443` address it shows, with `/#` and your key 
 
 ## Updates
 
-PC Remote checks this repo and shows a button when there's a new version. Nothing installs until you tap **Update**. Each file is checked against the published list, and the previous version comes back if the new one won't start. If you fork this, change the update address in `helper.ps1` and `server.py`.
+PC Remote checks this repo and shows a button when there's a new version. Nothing installs until you tap **Update**, unless you turn on automatic updates in Settings. Each file is checked against the published list, and the previous version comes back if the new one won't start. If you fork this, change the update address in `helper.ps1` and `server.py`.
 
 ## Security
 

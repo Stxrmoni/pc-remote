@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """PC Remote server. Wakes the main PC, passes button presses to its helper, looks after this PC. Standard library only."""
-import hashlib, http.server, ipaddress, json, os, re, secrets, shutil, socket, subprocess, threading, time, urllib.error, urllib.request, hmac
+import base64, glob, hashlib, html, http.server, ipaddress, json, os, re, secrets, shutil, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, hmac
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 CFG = os.path.join(DIR, 'config.json')
 TEST = bool(os.environ.get('PCREMOTE_TEST'))
 NETS = [ipaddress.ip_network(n) for n in ('127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10')]
 lock = threading.RLock()
-cfg = json.load(open(CFG))
+cfg = json.load(open(CFG)) if os.path.exists(CFG) else {'server_key': '', 'main_ip': ''}
 KEY = cfg['server_key']
 WAIT = int(os.environ.get('PCREMOTE_WAIT', 600))
 ctx = threading.local()
@@ -24,6 +24,9 @@ class Dev:
 # The old single-PC settings are copied, not moved, so the previous version still works after an undo.
 if not cfg.get('devices'): cfg['devices'] = [{'id': 'main', 'label': 'Main PC', **{k: cfg[k] for k in OWN if k in cfg}}]
 devs = [Dev(c) for c in cfg['devices']]
+# This PC itself, as something you can control. Kept apart from the others so an undo still works.
+cfg.setdefault('server_pc', {'id': 'server', 'label': 'Server', 'main_ip': '127.0.0.1', 'main_mac': '', 'main_key': '', 'apps': [], 'groups': [], 'nicknames': {}, 'targets': {}})
+HERE = Dev(cfg['server_pc']); devs.append(HERE)
 def D(): return getattr(ctx, 'dev', None) or devs[0]
 
 if not cfg.get('ntfy'): cfg['ntfy'] = 'pcremote-' + secrets.token_hex(12)
@@ -93,8 +96,192 @@ def update_main(d):
     try: helper('update', {}, timeout=60)
     except (Offline, Refused, ValueError): pass
 
+# ---- Controlling this PC (an Ubuntu desktop). Shut down and sleep are left out on purpose: everything else runs through it.
+RUN = f'/run/user/{os.getuid()}'
+def desk_env():
+    e = dict(os.environ)
+    if not TEST: e.update(XDG_RUNTIME_DIR=RUN, DBUS_SESSION_BUS_ADDRESS=f'unix:path={RUN}/bus')
+    return e
+def run(*a):
+    try: return subprocess.run(a, capture_output=True, text=True, timeout=8, env=desk_env())
+    except (OSError, subprocess.SubprocessError): return None
+
+def installed():
+    """Apps with a normal launcher on this PC, as {id: (name, file)}."""
+    out = {}
+    home = os.path.expanduser('~/.local/share')
+    for d in (home + '/applications', home + '/flatpak/exports/share/applications', '/usr/local/share/applications', '/usr/share/applications', '/var/lib/snapd/desktop/applications', '/var/lib/flatpak/exports/share/applications'):
+        for f in glob.glob(d + '/*.desktop'):
+            k, sec = {}, ''
+            try:
+                for l in open(f, encoding='utf8', errors='replace'):
+                    l = l.strip()
+                    if l.startswith('['): sec = l
+                    elif sec == '[Desktop Entry]' and '=' in l: a, b = l.split('=', 1); k.setdefault(a.strip(), b.strip())
+            except OSError: continue
+            i = os.path.basename(f)
+            if k.get('Type') == 'Application' and k.get('Name') and k.get('Exec') and 'true' not in (k.get('NoDisplay'), k.get('Hidden')) and i not in out: out[i] = (k['Name'][:60], f)
+    return out
+
+def open_here(i):
+    t = HERE.c['targets'].get(i)
+    if not t: raise ValueError('Not on the approved list')
+    if not TEST and not os.path.exists(RUN + '/bus'): raise ValueError('Nobody is signed in on the server PC.')
+    if t.startswith('web:'):
+        if not re.match(r'https?://\S+$', t[4:]): raise ValueError('Not a web address')
+        cmd = ['xdg-open', t[4:]]
+    else:
+        app = installed().get(t)
+        if not app: raise ValueError('That app is no longer installed')
+        cmd = ['gio', 'launch', app[1]]
+    # Started by the desktop's own manager, so updating PC Remote never closes the app.
+    if TEST: subprocess.Popen(cmd, env=desk_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); return
+    r = run('systemd-run', '--user', '--quiet', '--collect', '-p', 'KillMode=process', *cmd)
+    if r is None or r.returncode: raise ValueError('Could not open it')
+
+def get_vol():
+    r = run('wpctl', 'get-volume', '@DEFAULT_AUDIO_SINK@'); m = r and re.search(r'([0-9.]+)', r.stdout)
+    if m: return round(float(m[1]) * 100)
+    r = run('pactl', 'get-sink-volume', '@DEFAULT_SINK@'); m = r and re.search(r'(\d+)%', r.stdout)
+    return int(m[1]) if m else None
+def set_vol(v):
+    v = max(0, min(100, v)); r = run('wpctl', 'set-volume', '@DEFAULT_AUDIO_SINK@', f'{v}%')
+    if r is None or r.returncode: r = run('pactl', 'set-sink-volume', '@DEFAULT_SINK@', f'{v}%')
+    if r is None or r.returncode: raise ValueError('Could not change the volume.')
+
+desk = {'p': None}
+def to_desk(ev):
+    """Mouse and keyboard go through a small separate process, so a desktop problem cannot take PC Remote down."""
+    with lock:
+        p = desk['p']
+        if p is None or p.poll() is not None:
+            p = desk['p'] = subprocess.Popen([sys.executable, os.path.abspath(__file__), '--desktop'], stdin=subprocess.PIPE, text=True, env=desk_env())
+            time.sleep(0.6)
+        try: p.stdin.write(json.dumps(ev) + '\n'); p.stdin.flush()
+        except OSError: raise ValueError('The trackpad could not start on the server PC.')
+
+TUNE = re.compile(r'https://music\.youtube\.com/(watch\?(v=[\w-]{11}&list=RDAMVM[\w-]{11}|list=[\w-]{10,80})|search\?q=[\w%+.-]{1,400})')
+lockout = {'fails': 0, 'until': 0, 'token': '', 'ends': 0}
+def unlock_here(pin):
+    f = os.path.join(DIR, 'pin.txt')
+    if not os.path.exists(f): raise ValueError('Set a PIN on the server PC first.')
+    if time.time() < lockout['until']: raise ValueError('Too many wrong tries. Wait 5 minutes.')
+    salt, want = open(f).read().strip().split(':')
+    if not hmac.compare_digest(base64.b64encode(hashlib.pbkdf2_hmac('sha256', pin.encode(), base64.b64decode(salt), 200000)).decode(), want):
+        lockout['fails'] += 1
+        if lockout['fails'] >= 5: lockout.update(fails=0, until=time.time() + 300)
+        raise ValueError('Wrong PIN.')
+    lockout.update(fails=0, token=secrets.token_hex(24), ends=time.time() + 1800); return lockout['token']
+def need_token(t):
+    if not lockout['token'] or not hmac.compare_digest(str(t), lockout['token']) or time.time() > lockout['ends']: raise ValueError('Enter your PIN again.')
+    lockout['ends'] = time.time() + 1800
+
+def local(path, b):
+    """The same requests the Windows helper answers, for this PC."""
+    c = HERE.c
+    if path == 'status': return {'apps': c['apps'], 'groups': c['groups'], 'volume': get_vol(), 'version': VERSION, 'pin': os.path.exists(os.path.join(DIR, 'pin.txt')), 'night': {'busy': False, 'text': ''}}
+    if path == 'launch':
+        ok, bad, nm = [], [], {a['id']: a['name'] for a in c['apps']}
+        for i in b['apps'][:20]:
+            try: open_here(i); ok.append(nm[i])
+            except (ValueError, KeyError) as e: bad.append(f'{nm.get(i, "an app")} ({e})')
+        return {'opened': ok, 'failed': bad}
+    if path == 'play':
+        if not TUNE.fullmatch(b['url']): raise ValueError('Not a music link')
+        if TEST: return {'ok': True}
+        r = run('systemd-run', '--user', '--quiet', '--collect', '-p', 'KillMode=process', 'xdg-open', b['url'])
+        if r is None or r.returncode: raise ValueError('Could not open the music.')
+        return {'ok': True}
+    if path == 'volume': set_vol(b['level']); return {'ok': True}
+    if path == 'unlock': return {'token': unlock_here(b['pin'])}
+    if path == 'input': need_token(b['token']); to_desk(list(b['ev'] or [])[:40]); return {'ok': True}
+    if path == 'groups':
+        ids, out = {a['id'] for a in c['apps']}, []
+        for g in list(b['groups'])[:30]:
+            n = str(g.get('name', '')).strip()[:40]
+            if n: out.append({'id': secrets.token_hex(8), 'name': n, 'apps': [i for i in g.get('apps', []) if i in ids]})
+        c['groups'] = out; save(); return {'ok': True}
+    if path == 'action':
+        a = b['action']
+        if a in ('volup', 'voldown'): set_vol((get_vol() or 0) + (6 if a == 'volup' else -6))
+        elif a == 'mute':
+            r = run('wpctl', 'set-mute', '@DEFAULT_AUDIO_SINK@', 'toggle')
+            if r is None or r.returncode: run('pactl', 'set-sink-mute', '@DEFAULT_SINK@', 'toggle')
+        elif a == 'playpause': to_desk([{'t': 'k', 'k': 'play'}])
+        elif a == 'lock':
+            r = run('gdbus', 'call', '--session', '--dest', 'org.gnome.ScreenSaver', '--object-path', '/org/gnome/ScreenSaver', '--method', 'org.gnome.ScreenSaver.Lock')
+            if r is None or r.returncode: raise ValueError('Could not lock the server PC.')
+        elif a != 'cancel': raise ValueError('The server PC can only be restarted, because everything else runs through it.')
+        return {'ok': True}
+    raise ValueError('That does not work on the server PC.')
+
+def choose(b):
+    """Pick what the phone may open here. Needs the PIN that was set on this PC."""
+    need_token(b.get('token')); c, inst = HERE.c, installed()
+    have = {t: i for i, t in c['targets'].items()}
+    if 'apps' in b:
+        apps, targets = [], {}
+        for t in list(dict.fromkeys(map(str, b['apps'])))[:80]:
+            old = next((a['name'] for a in c['apps'] if a['id'] == have.get(t)), None)
+            n = inst[t][0] if t in inst else old
+            if n: i = have.get(t) or secrets.token_hex(6); targets[i] = t; apps.append({'id': i, 'name': n})
+        w = b.get('web') or {}
+        if w.get('url'):
+            u, n = str(w['url']).strip(), str(w.get('name', '')).strip()[:60]
+            if not n or not re.match(r'https?://\S+$', u): raise ValueError('A website needs a name and an address starting with https://')
+            i = secrets.token_hex(6); targets[i] = 'web:' + u; apps.append({'id': i, 'name': n})
+        with lock:
+            c.update(apps=sorted(apps, key=lambda a: a['name'].lower()), targets=targets)
+            for g in c['groups']: g['apps'] = [i for i in g['apps'] if i in targets]
+            c['nicknames'] = {k: v for k, v in c['nicknames'].items() if v in targets}; save()
+        HERE.seen['data'] = local('status', None); return {'say': 'Saved.'}
+    web = [{'id': t, 'name': a['name'], 'on': True} for a in c['apps'] if (t := c['targets'].get(a['id'], '')).startswith('web:')]
+    return {'list': web + sorted(({'id': t, 'name': n, 'on': t in have} for t, (n, _) in inst.items()), key=lambda x: (not x['on'], x['name'].lower()))}
+
+def desktop():
+    """Runs as its own process: moves the pointer and types, using the GNOME desktop's own remote control."""
+    from gi.repository import Gio, GLib
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None); N = 'org.gnome.Mutter.RemoteDesktop'; ses = None
+    KEYS = {'enter': 0xff0d, 'back': 0xff08, 'esc': 0xff1b, 'tab': 0xff09, 'space': 0x20, 'left': 0xff51, 'up': 0xff52, 'right': 0xff53, 'down': 0xff54, 'play': 0x1008ff14}
+    def call(m, sig=None, *a): bus.call_sync(N, ses, N + '.Session', m, GLib.Variant(sig, a) if sig else None, None, 0, 3000, None)
+    def key(k): call('NotifyKeyboardKeysym', '(ub)', k, True); call('NotifyKeyboardKeysym', '(ub)', k, False)
+    import select
+    clamp = lambda v, m: max(-m, min(m, float(v)))
+    held, rx, ry, quiet, buf = False, 0.0, 0.0, time.time(), b''
+    os.set_blocking(0, False)
+    while True:
+        moving = abs(rx) >= 0.5 or abs(ry) >= 0.5
+        ready = select.select([0], [], [], 0.007 if moving else 1)[0]
+        try:
+            if ready:
+                d = os.read(0, 65536)
+                if not d: break
+                buf += d; quiet = time.time()
+                if ses is None:
+                    ses = bus.call_sync(N, '/org/gnome/Mutter/RemoteDesktop', N, 'CreateSession', None, GLib.VariantType('(o)'), 0, 5000, None).unpack()[0]; call('Start'); key(0xffe1); time.sleep(0.15)  # wakes the keyboard, or the first letter is lost
+                *rows, buf = buf.split(b'\n')
+                for e in [e for r in rows if r for e in json.loads(r)]:
+                    t = e.get('t')
+                    if t == 'm': rx += clamp(e['x'], 2000); ry += clamp(e['y'], 2000); continue
+                    if rx or ry: call('NotifyPointerMotionRelative', '(dd)', rx, ry); rx = ry = 0.0
+                    if t == 's': call('NotifyPointerAxis', '(ddu)', 0.0, -clamp(e['y'], 1200) / 6, 0)
+                    elif t in 'du': held = t == 'd'; call('NotifyPointerButton', '(ib)', 0x110, held)
+                    elif t == 'c': n = 0x111 if e.get('b') == 'r' else 0x110; call('NotifyPointerButton', '(ib)', n, True); call('NotifyPointerButton', '(ib)', n, False)
+                    elif t == 'k' and e.get('k') in KEYS: key(KEYS[e['k']])
+                    elif t == 'w':
+                        for ch in re.sub(r'[\x00-\x1f]', ' ', str(e['w'])[:500]): o = ord(ch); key(o if o < 256 else 0x1000000 | o); time.sleep(0.004)
+            if ses and (rx or ry):
+                x, y = (rx, ry) if abs(rx) < 0.5 and abs(ry) < 0.5 else (rx * 0.35, ry * 0.35); rx -= x; ry -= y; call('NotifyPointerMotionRelative', '(dd)', x, y)
+            if held and time.time() - quiet > 8: held = False; call('NotifyPointerButton', '(ib)', 0x110, False)
+            if ses and time.time() - quiet > 120: call('Stop'); break
+        except (GLib.Error, ValueError, KeyError, TypeError) as e:
+            print('Desktop control:', e, flush=True); break
+
 def helper(path, body=None, timeout=3):
-    """Call the main PC helper. If its address changed, look it up by name."""
+    """Call a PC's helper. If its address changed, look it up by name."""
+    if D() is HERE:
+        try: return local(path, body)
+        except ValueError as e: raise Refused(str(e)) from e
     def go(ip):
         r = urllib.request.Request(f'http://{ip}:{D().c.get("port", 8765)}/api/{path}', json.dumps(body).encode() if body is not None else None, {'X-Key': D().c['main_key']})
         with urllib.request.urlopen(r, timeout=timeout) as x:
@@ -143,7 +330,10 @@ def watch_server():
         s = stats()
         for k, bad, t in (('disk', s.get('disk', 0) >= 90, 'The server PC is nearly out of storage.'), ('temp', s.get('temp', 0) >= 85, 'The server PC is running hot.')):
             if bad and time.time() - told.get(k, 0) > 6 * 3600: told[k] = time.time(); notify(t)
-        time.sleep(60)
+        try:  # only if you turned this on in Settings; never retries a version that failed
+            if cfg.get('auto_update') and time.time() > lockout['ends'] - 1200 and update_info()['available'] and number('update-failed') != latest['data']['version']: update()
+        except (ValueError, OSError, KeyError, TypeError, SyntaxError): pass
+        time.sleep(5 if TEST else 60)
 
 def learn_mac():
     try:
@@ -167,7 +357,7 @@ def poll(dev):
                 if [d['apps'], d['groups']] != [D().c.get('apps'), D().c.get('groups')]:
                     D().c['apps'], D().c['groups'] = d['apps'], d['groups']; save()
             update_main(d)
-            if n % 30 == 0: learn_mac()
+            if n % 30 == 0 and dev is not HERE: learn_mac()
             n += 1
         except (Offline, Refused, ValueError, KeyError):
             D().seen['data'] = None
@@ -196,12 +386,41 @@ def launch(ids):
     if r['failed']: t += ' Did not open: ' + ', '.join(r['failed']) + '.'
     return t.strip() or 'Nothing to open.'
 
-def start(ids):
+def find_tune(q):
+    """Find music with YouTube's official search. Returns (link, what it is, whether it plays by itself)."""
+    q = re.sub(r'\s+', ' ', q).strip()[:120]; key = cfg.get('yt_key')
+    look = ('https://music.youtube.com/search?q=' + urllib.parse.quote_plus(q)[:400], q, False)
+    if not key: return look
+    many = re.search(r'\b(hits|songs|music|playlist|mix|vibes|bangers|classics|tunes|carols|album|lofi|beats)\b', q.lower())
+    for kind in (('playlist', 'video') if many else ('video', 'playlist')):
+        a = {'part': 'snippet', 'maxResults': 1, 'type': kind, 'q': q, 'key': key, **({'videoCategoryId': 10} if kind == 'video' else {})}
+        try:
+            with urllib.request.urlopen(YT + '/search?' + urllib.parse.urlencode(a), timeout=10) as x: got = json.load(x)['items']
+        except urllib.error.HTTPError as e:
+            print('YouTube search failed:', e.code, flush=True); return look
+        except (OSError, ValueError, KeyError): return look
+        if got:
+            i, t = got[0]['id'], html.unescape(got[0]['snippet']['title'])[:80]
+            u = 'https://music.youtube.com/watch?' + (f'v={i["videoId"]}&list=RDAMVM{i["videoId"]}' if kind == 'video' else f'list={i["playlistId"]}')
+            if TUNE.fullmatch(u): return u, t, True
+    return look
+YT = os.environ.get('PCREMOTE_YT', 'https://www.googleapis.com/youtube/v3')
+
+def play(q):
+    tune = find_tune(q); on = online(); r = start([], tune)
+    if on: return r
+    return r[:-1] + f', then playing {tune[1]}.'
+def play_now(tune):
+    helper('play', {'url': tune[0]}, timeout=10)
+    return f'Playing {tune[1]}.' if tune[2] else f'Opened a search for {tune[1]}. Tap a song to play it.' + ('' if cfg.get('yt_key') else ' Add a free YouTube key in Settings to have it play by itself.')
+
+def start(ids, tune=None):
     """Open apps now, or wake the PC first and open them once it is signed in."""
     known = {a['id'] for a in D().c.get('apps', [])}
     ids = [i for i in ids if i in known][:20]
     dev = D()
-    if online(): return launch(ids) if ids else f'{dev.name} is already on.'
+    def go(): return ' '.join(([launch(ids)] if ids else []) + ([play_now(tune)] if tune else []))
+    if online(): return go() or f'{dev.name} is already on.'
     wake()
     with lock:
         D().job['id'] += 1; me = D().job['id']; D().job.update(busy=True, text=f'Waking {dev.name}...')
@@ -210,7 +429,7 @@ def start(ids):
         end, last = time.time() + WAIT, time.time()
         while time.time() < end and D().job['id'] == me:
             if online():
-                try: t = f'{dev.name} is on. ' + (launch(ids) if ids else '')
+                try: t = f'{dev.name} is on. ' + go()
                 except (Offline, Refused, ValueError) as e: t = f'{dev.name} is on, but the apps did not open: {e}'
                 break
             if time.time() - last > 15 and time.time() < end - WAIT + 90: wake(); last = time.time()
@@ -263,12 +482,13 @@ def ai(text):
     opts = {a['name']: [a['id']] for a in D().c.get('apps', [])}
     opts.update({'button: ' + g['name']: g['apps'] for g in D().c.get('groups', [])})
     nick = '; '.join(f'"{k}" means {n[0]}' for k, v in D().c.get('nicknames', {}).items() if (n := names([v])))
-    schema = {'type': 'object', 'required': ['open', 'action'], 'additionalProperties': False, 'properties': {
-        'open': {'type': 'array', 'items': {'type': 'string', 'enum': list(opts) or ['none']}}, 'action': {'type': 'string', 'enum': ['none', *ACTS]}}}
+    schema = {'type': 'object', 'required': ['open', 'action', 'music'], 'additionalProperties': False, 'properties': {
+        'open': {'type': 'array', 'items': {'type': 'string', 'enum': list(opts) or ['none']}}, 'action': {'type': 'string', 'enum': ['none', *ACTS]}, 'music': {'type': 'string'}}}
     sysm = ('You control a home PC. For the request, pick what to open and at most one action. Pick only things that clearly fit it. '
             'People use slang and short names: r6 is Rainbow Six Siege, vc is a Discord voice channel, a sesh is a gaming session. '
             'Respect "do not". If nothing fits, use an empty list and "none". The PC wakes by itself if something is opened. '
-            'Reply with only JSON like {"open": ["exact name"], "action": "none"}. '
+            'If they want particular music, an artist or a mood played, put a short search in "music" and do not also open a music app; otherwise "music" is "". Playing a game means opening it. '
+            'Reply with only JSON like {"open": ["exact name"], "action": "none", "music": ""}. '
             f'Things you can open: {json.dumps(list(opts))}. Actions: {json.dumps(["none", *ACTS])}. ' + (nick and 'Nicknames: ' + nick))
     for p in providers():
         body = {'model': p['model'], 'temperature': 0, 'max_tokens': 1000, 'messages': [{'role': 'system', 'content': sysm}, {'role': 'user', 'content': text}]}
@@ -283,7 +503,7 @@ def ai(text):
             for n in d['open'][:8]:
                 for i in opts.get(n, []):
                     if i not in ids: ids.append(i)
-            return ids, d.get('action') if d.get('action') in ACTS else 'none'
+            return ids, d.get('action') if d.get('action') in ACTS else 'none', str(d.get('music') or '').strip()[:120]
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
             print(f'{p["name"]} failed: {type(e).__name__} {getattr(e, "code", "")}', flush=True)
     return None
@@ -309,9 +529,9 @@ def hear(audio, kind):
 def ask_ai(text, fallback):
     r = ai(text)
     if r is None: return {'say': fallback}
-    ids, act = r
+    ids, act, music = r
     if ACTS.get(act) in ASKS: return sure(ACTS[act])
-    if ids or act == 'turn_on': return {'say': start(ids)}
+    if ids or music or act == 'turn_on': return {'say': start(ids, find_tune(music) if music else None)}
     if act != 'none': helper('action', {'action': ACTS[act]}); return {'say': 'Done: ' + act.replace('_', ' ') + '.'}
     return {'say': 'I could not match that to anything I can do. Try naming an app.'}
 
@@ -330,7 +550,7 @@ def ask(text):
         if re.search(r' (restart|reboot) ', t): return {'say': 'Restart the server PC?', 'confirm': 'server'}
         return {'say': 'I can only restart the server PC, because everything else runs through it.'}
     text = which(text); r = ask_pc(text)
-    return {**r, 'say': f'{D().name}: ' + r['say'] if len(devs) > 1 and D().name not in r['say'] else r['say']}
+    return {**r, 'say': f'{D().name}: ' + r['say'] if (len(devs) > 2 or D() is HERE) and D().name not in r['say'] else r['say']}
 
 def ask_pc(text):
     t = ' ' + ' '.join(words(text)) + ' '
@@ -339,12 +559,19 @@ def ask_pc(text):
     for pat, act in ((r' (shut ?down|turn (it |my pc |the pc |my computer )?off|power off) ', 'shutdown'), (r' (restart|reboot) ', 'restart')):
         if re.search(pat, t): return sure(act)
     ids, rest = find(text)
+    m = re.search(r' play (?!pause )(?:me |us )?(?:some )?(.+?)(?: on (?:youtube music|youtube|spotify|my pc|the pc|pc))?(?: please)? $', t)
+    if m and (not ids or re.search(r' on (youtube music|youtube|spotify)( please)? $', t)):
+        got = ai(text)
+        if got is None or got[2] or not got[0]: return {'say': play((got and got[2]) or m[1])}
+        return {'say': start(got[0])}
     on = re.search(r' (turn (it |my pc |the pc |my computer )?on|wake|start up|boot|power on|on my way|heading home|coming home) ', t)
     asked = re.split(r' (?:open|launch|load) ', rest, maxsplit=1)
     # Plain "open X and Y" is instant. If part of the request was not understood, the AI fills in the rest.
     if (leftover(asked[-1]) or (ids and len(asked) == 1)) and (ids or on) and providers():
         got = ai(text)
-        if got and ACTS.get(got[1]) not in ASKS: ids += [i for i in got[0] if i not in ids]
+        if got and ACTS.get(got[1]) not in ASKS:
+            ids += [i for i in got[0] if i not in ids]
+            if got[2]: return {'say': start(ids, find_tune(got[2]))}
     if ids or on:
         return {'say': start(ids)}
     for w, a, s in (('lock', 'lock', 'Locked.'), ('sleep', 'sleep', 'Going to sleep.'), ('mute', 'mute', 'Mute toggled.'), ('louder', 'volup', 'Volume up.'), ('quieter', 'voldown', 'Volume down.')):
@@ -390,25 +617,31 @@ def pair(b):
         label = str(b.get('label', '')).strip()[:30] or got['main_name']
         if label.lower() in [d.name.lower() for d in devs]: raise ValueError('You already have a PC with that name.')
         c = {'id': secrets.token_hex(4), 'label': label, 'main_ip': ip, 'main_mac': '', 'port': port, 'apps': [], 'groups': [], 'nicknames': {}, **got}
-        cfg['devices'].append(c); d = Dev(c); devs.append(d); save()
+        cfg['devices'].append(c); d = Dev(c); devs.insert(len(devs) - 1, d); save()
     threading.Thread(target=poll, args=(d,), daemon=True).start()
     return c['id'], label
 
 def forget():
     d = D()
-    if d is devs[0]: raise ValueError('Your first PC cannot be removed.')
+    if d is devs[0] or d is HERE: raise ValueError('That PC cannot be removed.')
     with lock: d.gone = True; devs.remove(d); cfg['devices'].remove(d.c); save()
 
 def settings(b):
     label = str(b.get('label', '')).strip()[:30] or D().name
     if label.lower() in [d.name.lower() for d in devs if d is not D()]: raise ValueError('You already have a PC with that name.')
     ip, mac = str(b.get('ip', '')).strip(), str(b.get('mac', '')).strip()
+    if D() is HERE: ip, mac = '127.0.0.1', '0' * 12
     if ipaddress.ip_address(ip).version != 4 or not ipaddress.ip_address(ip).is_private: raise ValueError('That is not a home network address.')
     if len(re.sub('[^0-9a-fA-F]', '', mac)) != 12: raise ValueError('That MAC address does not look right.')
     known, nick = {a['id'] for a in D().c.get('apps', [])}, {}
     for k, v in list(dict(b.get('nicknames', {})).items())[:50]:
         if str(k).strip() and v in known: nick[str(k).strip()[:40]] = v
-    with lock: D().c.update(label=label, main_ip=ip, main_mac=mac, nicknames=nick); cfg['alerts'] = bool(b.get('alerts')); save()
+    yk = str(b.get('yt') or '').strip()
+    if yk and yk != 'remove' and not re.fullmatch(r'[\w-]{20,100}', yk): raise ValueError('That YouTube key does not look right.')
+    with lock:
+        D().c.update(label=label, main_ip=ip, main_mac=mac, nicknames=nick); cfg['alerts'] = bool(b.get('alerts')); cfg['auto_update'] = bool(b.get('auto'))
+        if yk: cfg['yt_key'] = '' if yk == 'remove' else yk
+        save()
 
 class H(http.server.BaseHTTPRequestHandler):
     timeout = 10
@@ -437,7 +670,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if not self.pick(): return
         d = D().seen['data'] or {}
         self.out(200, {'name': D().name, 'device': D().c['id'], 'devices': [{'id': d.c['id'], 'name': d.name, 'online': d.seen['data'] is not None} for d in devs], 'paused': d.get('paused'), 'online': bool(d), 'version': VERSION, 'main_version': d.get('version'), 'updateFailed': number('update-failed') or d.get('updateFailed', 0), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': D().c.get('apps', []), 'groups': D().c.get('groups', []),
-                       'job': dict(D().job), 'server': stats(), 'settings': {'ip': D().c['main_ip'], 'mac': D().c.get('main_mac', ''), 'nicknames': D().c.get('nicknames', {}), 'alerts': bool(cfg.get('alerts')), 'topic': cfg['ntfy'], 'ai': ', then '.join(dict.fromkeys(p['name'] for p in providers()))}})
+                       'job': dict(D().job), 'server': stats(), 'settings': {'ip': D().c['main_ip'], 'mac': D().c.get('main_mac', ''), 'nicknames': D().c.get('nicknames', {}), 'alerts': bool(cfg.get('alerts')), 'auto': bool(cfg.get('auto_update')), 'yt': bool(cfg.get('yt_key')), 'topic': cfg['ntfy'], 'ai': ', then '.join(dict.fromkeys(p['name'] for p in providers()))}})
     def do_POST(self):
         if not self.ok() or not self.pick(): return
         try:
@@ -469,6 +702,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 notify('Alerts are working.'); r = {'say': 'Sent. Check your phone.'}
             elif p == '/api/groups': r = helper('groups', {'groups': b.get('groups', [])}); D().seen['data'] = helper('status'); D().c['groups'] = D().seen['data']['groups']; save()
             elif p == '/api/pair': i, n = pair(b); r = {'say': f'{n} added.', 'device': i}
+            elif p == '/api/choose': r = choose(b)
             elif p == '/api/forget': forget(); r = {'say': 'Removed.'}
             elif p == '/api/settings': settings(b); r = {'say': 'Saved.'}
             elif p == '/api/stopjob':
@@ -482,7 +716,8 @@ class H(http.server.BaseHTTPRequestHandler):
         except (Offline, Refused, ValueError, TypeError, AttributeError) as e:
             self.out(400, {'error': str(e) or 'Bad request'})
 
-if __name__ == '__main__':
+if __name__ == '__main__' and '--desktop' in sys.argv: desktop()
+elif __name__ == '__main__':
     save()
     for d in devs: threading.Thread(target=poll, args=(d,), daemon=True).start()
     threading.Thread(target=watch_server, daemon=True).start()

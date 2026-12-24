@@ -374,6 +374,13 @@ function Handle($client) {
     catch { Log "update failed: $_"; Send-Json $s 400 @{ error="Update failed: $($_.Exception.Message)" } }
     return
   }
+  if ($method -eq 'POST' -and $path -eq '/api/play') {
+    # Only YouTube Music songs, playlists and searches.
+    $u = [string]$body.url
+    if ($u -notmatch '\Ahttps://music\.youtube\.com/(watch\?(v=[A-Za-z0-9_-]{11}&list=RDAMVM[A-Za-z0-9_-]{11}|list=[A-Za-z0-9_-]{10,80})|search\?q=[A-Za-z0-9_%+.-]{1,400})\z') { Send-Json $s 400 @{ error='Not a music link' }; return }
+    if ($Test) { Log "TEST play $u" } else { Start-Process $u; Log 'playing music' }
+    Send-Json $s 200 @{ ok=$true }; return
+  }
   if ($method -eq 'POST' -and $path -eq '/api/volume') {
     $v = Clamp $body.level 100; if ($v -lt 0) { $v = 0 }
     if ($Test) { $script:TestVol = $v } else { [PCR.Vol]::Set($v) }
