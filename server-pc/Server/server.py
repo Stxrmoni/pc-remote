@@ -48,8 +48,9 @@ def D(): return getattr(ctx, 'dev', None) or devs[0]
 cfg.setdefault('phones', []); cfg.setdefault('phrases', [])
 def phones(): return cfg['phones']
 def P(): return getattr(ctx, 'phone', None) or cfg
+def mine(): return P() is cfg or bool(P().get('jarvis'))  # your main phone, or Jarvis on your own PC
 def allowed(d, ph=None): ph = ph or P(); return ph is cfg or d.c['id'] in ph['pcs']
-OWNER = {'/api/settings', '/api/connect', '/api/pair', '/api/forget', '/api/choose', '/api/teach', '/api/groups', '/api/update', '/api/server-restart', '/api/phones', '/api/smart', '/api/choice'}
+OWNER = {'/api/settings', '/api/connect', '/api/pair', '/api/forget', '/api/choose', '/api/teach', '/api/groups', '/api/update', '/api/server-restart', '/api/phones', '/api/smart', '/api/choice', '/api/memory', '/api/jarvis', '/api/ai'}
 
 if not cfg.get('ntfy'): cfg['ntfy'] = 'pcremote-' + secrets.token_hex(12)
 
@@ -393,7 +394,7 @@ def send_alert(text, topic):
     urllib.request.urlopen(urllib.request.Request(u, text.encode(), {'Title': 'PC Remote'}), timeout=10).close()
 def notify(kind, text, to=None):
     """Free phone alerts through ntfy.sh, to every phone that wants this one. No app names or file names are sent."""
-    topics = [ph['ntfy'] for ph in ([to] if to else [cfg, *phones()]) if wants(kind, ph) and (ph is cfg or ph in phones())]
+    topics = [ph['ntfy'] for ph in ([to] if to else [cfg, *phones()]) if not ph.get('jarvis') if wants(kind, ph) and (ph is cfg or ph in phones())]
     def go():
         for x in topics:
             try: send_alert(text, x)
@@ -467,7 +468,7 @@ def manage(b):
         if not name: raise ValueError('Give the phone a name.')
         if name.lower() in [x['name'].lower() for x in phones()]: raise ValueError('You already have a phone with that name.')
         if not pcs: raise ValueError('Pick at least one PC.')
-        if len(phones()) >= 10: raise ValueError('That is the most phones you can add.')
+        if len(phones()) >= 11: raise ValueError('That is the most phones you can add.')
         with lock: phones().append({'id': secrets.token_hex(4), 'name': name, 'key': secrets.token_hex(16), 'pcs': pcs, 'ntfy': 'pcremote-' + secrets.token_hex(12), 'alerts': False, 'alerts_off': []}); save()
         b = {'show': phones()[-1]['id'], 'base': b.get('base')}
     if b.get('show'):
@@ -485,7 +486,7 @@ def manage(b):
     if b.get('remove'):
         with lock: cfg['phones'] = [x for x in phones() if x['id'] != b['remove']]; save()
     names = {d.c['id']: d.name for d in devs}
-    return {**say, 'phones': [{'id': x['id'], 'name': x['name'], 'used': bool(x.get('used')), 'pcs': [names[i] for i in x['pcs'] if i in names], 'ids': x['pcs']} for x in phones()]}
+    return {**say, 'phones': [{'id': x['id'], 'name': x['name'], 'used': bool(x.get('used')), 'pcs': [names[i] for i in x['pcs'] if i in names], 'ids': x['pcs']} for x in phones() if not x.get('jarvis')]}
 
 def loading(): return [x for x in (D().seen['data'] or {}).get('loading') or [] if isinstance(x, dict)] if D() is devs[0] else []
 def arm(on=True):
@@ -548,7 +549,7 @@ def poll(dev):
                 if [d['apps'], d['groups']] != [D().c.get('apps'), D().c.get('groups')]:
                     D().c['apps'], D().c['groups'] = d['apps'], d['groups']; save()
             update_main(d)
-            if n % 30 == 0 and dev is not HERE: learn_mac()
+            if n % 30 == 0 and dev is not HERE: learn_mac(); jarvis_link(dev)
             n += 1; miss = 0
         except Exception as e:  # one slow answer, like when a game is loading, does not mean the PC is off
             miss += 1
@@ -725,8 +726,28 @@ PROVIDERS = [  # tried in order; all free
     {'name': 'OVHcloud', 'url': 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1', 'model': 'gpt-oss-120b', 'key': None, 'strict': False},
 ]
 def providers():
-    c = cfg.get('ai') or {}
-    return [p for p in PROVIDERS if c.get('on') and (not p['key'] or c.get(p['key']))]
+    c = cfg.get('ai') or {}; mix = c.get('mix') or {}
+    own = [{'name': 'Your AI address', 'url': mix['url'], 'model': mix.get('model') or 'auto', 'key': 'mix_key', 'strict': False, 'full': True}] if mix.get('url') else []
+    return [p for p in PROVIDERS[:1] + own + PROVIDERS[1:] if c.get('on') and (not p['key'] or p.get('full') or c.get(p['key']))]
+def other_ai(b):
+    """Use one address that shares several free AIs, such as FreeLLMAPI on this server, as the first backup after Groq."""
+    c = cfg.setdefault('ai', {}); u = str(b.get('url') or '').strip().rstrip('/')
+    if 'url' in b:
+        if u and not re.fullmatch(r'https?://[A-Za-z0-9.-]{1,100}(:\d{1,5})?(/[A-Za-z0-9._~/-]{0,100})?', u): raise ValueError('That address does not look right.')
+        k = str(b.get('key') or '').strip()
+        if k and not re.fullmatch(r'[\x21-\x7e]{4,300}', k): raise ValueError('That key does not look right.')
+        if u.startswith('http://') and not re.match(r'http://(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.)', u): raise ValueError('Use https, or an address on your home network.')
+        with lock:
+            c['mix'] = {'url': u, 'model': re.sub(r'[^\w./:-]', '', str(b.get('model') or ''))[:100]} if u else {}
+            if k or not u: c['mix_key'] = k
+            if u: c['on'] = True
+            save()
+    m = c.get('mix') or {}; say = 'Saved.' if 'url' in b else ''
+    if say and m.get('url'):
+        try: urllib.request.urlopen(urllib.request.Request(m['url'] + '/models', headers={'Authorization': 'Bearer ' + (c.get('mix_key') or 'none'), 'User-Agent': 'pc-remote/1.0'}), timeout=8).close(); say = 'Saved, and it answered.'
+        except urllib.error.HTTPError as e: say = 'Saved, but it did not accept the key.' if e.code in (401, 403) else f'Saved, but it answered with error {e.code}.'
+        except (OSError, ValueError): say = 'Saved, but nothing answered at that address.'
+    return {'url': m.get('url', ''), 'model': m.get('model', ''), 'key': bool(c.get('mix_key')), 'say': say}
 
 def num(v):
     try: return max(0, min(999, int(v or 0)))
@@ -750,7 +771,7 @@ def ai(text):
             f'If they ask about one of these, set "info" to it, otherwise "none": {", ".join(INFO)}. '
             'If it is a general question or chat instead of a request, reply in "answer" in one to three short plain sentences, saying so if it needs live information you do not have; otherwise "answer" is "". '
             'Reply with only JSON like {"open": ["exact name"], "action": "none", "music": "", "youtube": "", "watch": "", "season": 0, "episode": 0, "info": "none", "answer": ""}. '
-            f'Things you can open: {json.dumps(list(opts))}. Actions: {json.dumps(["none", *ACTS])}. ' + (nick and 'Nicknames: ' + nick + '. ') + ('About this person: ' + cfg['about'] if cfg.get('about') and P() is cfg else ''))
+            f'Things you can open: {json.dumps(list(opts))}. Actions: {json.dumps(["none", *ACTS])}. ' + (nick and 'Nicknames: ' + nick + '. ') + ('About this person: ' + cfg['about'] if cfg.get('about') and mine() else '') + told_ai(text))
     # The backup only takes 1,000 characters in total, so it gets short instructions and as many names as fit.
     brief = ('Control a PC. Reply only JSON: {"open":[],"action":"none","music":"","youtube":"","watch":"","season":0,"episode":0,"answer":""}. '
              'open: names copied from List, only ones they want. music: search words if they want music (not a music app too). youtube: a YouTuber or video they want. '
@@ -761,11 +782,11 @@ def ai(text):
         k = n.replace('button: ', '')[:26].strip()
         if k not in short and len(brief) + len(' | '.join([*short, k])) + len(text[:200]) < 940: short[k] = opts[n]
     for p in providers():
-        lean = not p['strict']; names_ok = short if lean else opts
+        lean = not p['strict'] and not p.get('full'); names_ok = short if lean else opts
         body = {'model': p['model'], 'temperature': 0, 'max_tokens': 1000, 'messages': [{'role': 'system', 'content': brief + ' | '.join(short) if lean else sysm}, {'role': 'user', 'content': text[:200] if lean else text}]}
         if p['strict']: body['response_format'] = {'type': 'json_schema', 'json_schema': {'name': 'pc', 'strict': True, 'schema': schema}}
         head = {'Content-Type': 'application/json', 'User-Agent': 'pc-remote/1.0'}
-        if p['key']: head['Authorization'] = 'Bearer ' + cfg['ai'][p['key']]
+        if p['key'] and cfg['ai'].get(p['key']): head['Authorization'] = 'Bearer ' + cfg['ai'][p['key']]
         try:
             r = urllib.request.Request(p['url'] + '/chat/completions', json.dumps(body).encode(), head)
             with urllib.request.urlopen(r, timeout=20) as x: t = json.load(x)['choices'][0]['message']['content']
@@ -804,7 +825,7 @@ PLACES = {'desktop': 'desktop', 'documents': 'documents', 'document': 'documents
 KIND = {'picture': 'picture', 'photo': 'picture', 'image': 'picture', 'screenshot': 'picture', 'video': 'video', 'clip': 'video', 'song': 'audio', 'recording': 'audio', 'pdf': 'pdf', 'document': 'document', 'doc': 'document', 'spreadsheet': 'document', 'presentation': 'document', 'file': 'any', 'download': 'any'}
 HOWS = {'focus', 'minimize', 'maximize', 'left', 'right', 'top', 'bottom', 'center'}
 PAGES = {'settings': 'settings', 'windows': 'settings', 'pc': 'settings', 'display': 'display', 'screen': 'display', 'monitor': 'display', 'resolution': 'display', 'sound': 'sound', 'audio': 'sound', 'speaker': 'sound', 'bluetooth': 'bluetooth', 'wifi': 'wifi', 'wi fi': 'wifi', 'network': 'network', 'internet': 'network', 'background': 'background', 'wallpaper': 'background', 'colour': 'colours', 'color': 'colours', 'theme': 'themes', 'themes': 'themes', 'night light': 'night light', 'notification': 'notifications', 'notifications': 'notifications', 'power': 'power', 'sleep': 'power', 'storage': 'storage', 'mouse': 'mouse', 'keyboard': 'keyboard', 'printer': 'printers', 'printers': 'printers', 'update': 'updates', 'updates': 'updates', 'windows update': 'updates', 'default apps': 'default apps', 'apps': 'apps', 'startup': 'startup', 'time': 'time', 'date': 'time', 'language': 'language', 'privacy': 'privacy', 'gaming': 'gaming', 'game mode': 'game mode', 'taskbar': 'taskbar', 'lock screen': 'lock screen', 'accessibility': 'accessibility', 'about': 'about', 'vpn': 'vpn', 'camera': 'camera', 'microphone': 'microphone', 'mic': 'microphone'}
-def smart(): return bool(cfg.get('smart')) and P() is cfg and D() is devs[0]
+def smart(): return bool(cfg.get('smart')) and mine() and D() is devs[0]
 def do(job, **k):
     if not smart(): raise Refused('Bigger AI control is off, or not for this PC.')
     return newer('do', {'do': job, **k}, timeout=12)
@@ -897,10 +918,12 @@ def plan(text):
             'settings (name: ' + ', '.join(sorted(set(PAGES.values()))) + '), new_folder (name, how: which folder), new_note (name: title, text), type (text: exactly what to type). '
             'You cannot delete, move, rename, replace, install, uninstall, buy or send anything. If the request needs any of that, or does not fit these jobs, reply with one step with job other. Use "" for unused fields.')
     for p in providers():
-        if not p['strict']: continue
-        body = {'model': p['model'], 'temperature': 0, 'max_tokens': 1200, 'messages': [{'role': 'system', 'content': sysm}, {'role': 'user', 'content': text}], 'response_format': {'type': 'json_schema', 'json_schema': {'name': 'steps', 'strict': True, 'schema': schema}}}
+        if not p['strict'] and not p.get('full'): continue
+        body = {'model': p['model'], 'temperature': 0, 'max_tokens': 1200, 'messages': [{'role': 'system', 'content': sysm}, {'role': 'user', 'content': text}]}
+        if p['strict']: body['response_format'] = {'type': 'json_schema', 'json_schema': {'name': 'steps', 'strict': True, 'schema': schema}}
+        else: body['messages'][0]['content'] += ' Reply with only JSON like {"steps": [{"job": "open_app", "name": "", "how": "", "text": ""}]}.'
         try:
-            r = urllib.request.Request(p['url'] + '/chat/completions', json.dumps(body).encode(), {'Content-Type': 'application/json', 'User-Agent': 'pc-remote/1.0', 'Authorization': 'Bearer ' + cfg['ai'][p['key']]})
+            r = urllib.request.Request(p['url'] + '/chat/completions', json.dumps(body).encode(), {'Content-Type': 'application/json', 'User-Agent': 'pc-remote/1.0', 'Authorization': 'Bearer ' + (cfg['ai'].get(p['key']) or 'none')})
             with urllib.request.urlopen(r, timeout=20) as x: t = json.load(x)['choices'][0]['message']['content']
             s = [{k: str(x.get(k) or '').strip()[:500] for k in ('job', 'name', 'how', 'text')} for x in json.loads(t[t.index('{'):t.rindex('}') + 1])['steps'][:6]]
             return s if s and all(x['job'] in JOBS - {'other'} for x in s) else None
@@ -1134,7 +1157,7 @@ def about(t):
     if re.search(r' (my|the) (roblox )?game ', t) and re.search(r' (how many|players|playing|visits|people) ', t): return 'roblox_game_players'
     if re.search(r' (whats on|what is on|calendar|do i have anything|am i doing) ', t) and re.search(r' (today|tonight|tomorrow|calendar) ', t): return 'calendar'
 def tell(k, t=''):
-    if k == 'calendar' and P() is not cfg: return {'say': 'Only the main phone can see the calendar.', 'plain': True}
+    if k == 'calendar' and not mine(): return {'say': 'Only the main phone can see the calendar.', 'plain': True}
     return {'say': calendar(t) if k == 'calendar' else INFO[k](), 'plain': True}
 
 def watch_links():
@@ -1164,7 +1187,7 @@ def watch_links():
 def phrases(): return cfg['phrases']
 def norm(x): return ' '.join(words(x))
 def teach(say, do):
-    if P() is not cfg: raise ValueError('Only the main phone can teach it things.')
+    if not mine(): raise ValueError('Only the main phone can teach it things.')
     say, do = norm(say)[:60], re.sub(r'\s+', ' ', do).strip(' .')[:200]
     if len(say) < 3 or len(do) < 3: raise ValueError('I need both what you will say and what to do.')
     if say in ('stop', 'cancel', 'help'): raise ValueError('That word is already used for something else.')
@@ -1179,6 +1202,131 @@ def learned(text):
 VERBS = 'open|play|watch|turn|set|start|launch|join|lock|mute|pause|shut|restart|google|search|put|go|close|make|get'
 HELP = ('Try: open an app, close an app, play a song, play a YouTuber on YouTube, watch a movie, pause, next song, volume 40, google something, shut down in 30 minutes, or done for the night. Or ask a question, like how many people are playing my game. '
         'You can teach me too: when I say game time, open Siege.')
+
+# ---- Memory: things you asked it to remember, and a log of what you asked. Both stay in a file on this PC, and only your
+# main phone and Jarvis can use them. The log can be turned off, and old entries go after 60 days.
+MEMFILE = os.path.join(DIR, 'memory.json')
+def load_mem():
+    try:
+        m = json.load(open(MEMFILE)); return {'facts': [x for x in m['facts'] if isinstance(x.get('text'), str)], 'log': [x for x in m['log'] if isinstance(x.get('ask'), str)], 'keep': m.get('keep', True) is not False}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError): return {'facts': [], 'log': [], 'keep': True}
+mem = load_mem()
+def save_mem():
+    with lock:
+        tmp = MEMFILE + '.tmp'
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f: f.write(json.dumps(mem, indent=1))
+        os.replace(tmp, MEMFILE)
+SECRET = r'\b(pass ?words?|pass ?codes?|pin(?: ?code| number)?|cvv|credit card|debit card|card number|bank account|api key|secret key|recovery code|seed phrase)\b|\d(?:[ -]?\d){11,}'
+DULL = set('a an the my your his her our their is are was were be been am do does did has have had i me you we they he she it this that these those what whats when whens where wheres who whos which how hows why much many of on in at to for from with about and or not can could will would should tell say said know remember told please jarvis s t m re'.split())
+def stem(w): return re.sub(r'(.)\1$', r'\1', re.sub(r'(?<=...)e$', '', re.sub(r'(?<=...)(?:ing|ed|s)$', '', w)))  # so "parked" matches "park"
+def keywords(t): return {stem(w) for w in words(t) if w not in DULL}
+PCWORDS = {stem(w) for w in 'open running download downloading playing song music weather rain temperature time date day today tomorrow volume screen battery server minecraft game games players online print printer calendar steam friend friends window windows app apps pc computer'.split()}
+def day(at):
+    d = datetime.date.fromtimestamp(at); n = (datetime.date.today() - d).days
+    return 'today' if n == 0 else 'yesterday' if n == 1 else f'on {d:%A}' if n < 6 else f'on {d.day} {d:%B}'
+def yours(t):
+    """Turn "my test is on Friday" into "your test is on Friday" for reading back."""
+    swap = {'my': 'your', 'mine': 'yours', 'i': 'you', "i'm": "you're", 'im': "you're", "i've": "you've", 'ive': "you've", "i'll": "you'll", 'me': 'you', 'am': 'are', 'myself': 'yourself', 'our': 'your', 'we': 'you'}
+    return ' '.join(swap.get(w.lower(), w) for w in t.split())
+def related(text, least=1):
+    """Remembered things that share words with the question, best first."""
+    q = keywords(text); got = [(len(q & keywords(f['text'])), f['at'], f) for f in mem['facts']]
+    return [f for n, _, f in sorted(got, key=lambda g: (-g[0], -g[1])) if n >= least]
+def told_ai(text):
+    f = related(text)[:5] if mine() else []
+    return ' Things they asked you to remember, which may help: ' + '; '.join(f'({datetime.date.fromtimestamp(x["at"]):%a %d %b %Y}) {x["text"]}' for x in f) + f'. Today is {datetime.date.today():%A %d %B %Y}.' if f else ''
+def remember(what):
+    what = re.sub(r'\s+', ' ', what).strip(' .,!')[:300]
+    if len(what) < 3: return {'say': 'What should I remember?'}
+    if re.search(SECRET, what, re.I): return {'say': 'I don\'t store passwords, PINs or card numbers. A password app is safer for those.'}
+    with lock:
+        mem['facts'] = ([f for f in mem['facts'] if norm(f['text']) != norm(what)] + [{'id': secrets.token_hex(4), 'text': what, 'at': int(time.time())}])[-300:]; save_mem()
+    return {'say': f'I will remember that {yours(what)}.', 'plain': True}
+def memory_ask(raw):
+    """Remembering, forgetting and looking back. Returns nothing if the request is about something else."""
+    text = re.sub(r'^\W*(?:(?:hey|ok|okay|please|can you|could you|jarvis)[, ]+)+', '', raw.strip(), flags=re.I); t = ' ' + norm(text) + ' '
+    m = re.match(r'(?:remember|make sure you remember|don\'?t forget|note down|keep in mind)(?: that| this|:)?,? (?!when\b|what\b|where\b|who\b|how\b|the time\b)(.+)$', text, re.I | re.S)
+    if m and not re.match(r'to (?:shut|turn|open|close|play)\b', m[1], re.I): return remember(re.sub(r'^to ', 'I need to ', m[1], flags=re.I))
+    if re.match(r' (?:what do you (?:remember|know)(?: about me| so far)?|what have i (?:told you|asked you to remember)|what (?:is|s) in your memory|list (?:your |my )?memor(?:y|ies)) $', t):
+        f = mem['facts'][-6:][::-1]
+        return {'say': ('You told me ' + '; '.join(yours(x['text']) for x in f) + '.' + (f' And {len(mem["facts"]) - 6} more, under Memory on your phone.' if len(mem['facts']) > 6 else '')) if f else 'Nothing yet. Say "remember that" and then the thing.', 'plain': True}
+    if re.match(r' (?:forget (?:everything|all of it)(?: about me| you know| i told you)?|(?:clear|wipe|delete|erase) (?:your |the |my )?(?:memory|memories|log|history)) $', t): return {'say': 'You can clear the memory or the log on your phone, under More, then Memory.', 'plain': True}
+    m = re.match(r' forget (?:that |about |what i said about )*(.*?) ?$', t)
+    if m and mem['facts']:
+        if m[1] in ('', 'that', 'it', 'the last one', 'the last thing', 'what i just said'): f = mem['facts'][-1:]
+        else:
+            q = keywords(m[1]); f = [x for x in related(m[1], max(1, len(q)))] if q else []
+        if len(f) == 1:
+            with lock: mem['facts'] = [x for x in mem['facts'] if x is not f[0]]; save_mem()
+            return {'say': f'Forgotten that {yours(f[0]["text"])}.', 'plain': True}
+        if f: return {'say': f'I know {len(f)} things about that. Be more exact, or delete them on your phone under Memory.', 'plain': True}
+        return {'say': 'I have nothing like that to forget.', 'plain': True}
+    when = re.search(r' (today|yesterday|last|just|earlier|this morning|last night|recently|(?:on )?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)) ', t)
+    m = re.match(r' (?:what (?:was|were|is)|what s|whats|what did|show me|when did|did i|what have i) ', t)
+    if m and (re.search(r' (?:i|we) (?:last |just )?(?:ask|asked|say|said|open|opened|play|played|do|did|done|watch|watched|close|closed|launch|launched|listen|listened|request|requested) ', t) or re.search(r' (?:the|my) (?:last (?:thing|request|command)|log|history) ', t)):
+        return {**look_back(t, when[1] if when else ''), 'unlogged': True}
+    # A plain question that clearly matches something you told it.
+    if re.match(r' (?:when|whens|where|wheres|who|whos|what|whats|which|how|do i|did i|have i|am i|is my|is there|whats) ', t):
+        # Questions about the PC, the day or the weather are for the other parts, unless you were asking about "my" something.
+        q = keywords(text); f = [] if q & PCWORDS and not re.search(r' (?:my|our) ', t) else related(text, 1)
+        if f and q and len(q & keywords(f[0]['text'])) >= max(1, len(q) * 0.5):
+            top = [x for x in f if len(q & keywords(x['text'])) == len(q & keywords(f[0]['text']))][:2]
+            return {'say': ' '.join(f'{day(x["at"]).capitalize()} you told me {yours(x["text"])}.' for x in top), 'plain': True}
+def look_back(t, when):
+    log = mem['log']; now = datetime.datetime.now()
+    if not mem['keep'] and not log: return {'say': 'The log is turned off. You can turn it on under Memory on your phone.', 'plain': True}
+    days = 'monday tuesday wednesday thursday friday saturday sunday'.split(); d = None
+    if when in ('today', 'this morning'): d = now.date()
+    elif when in ('yesterday', 'last night'): d = now.date() - datetime.timedelta(days=1)
+    elif when.split()[-1:] and when.split()[-1] in days: d = now.date() - datetime.timedelta(days=(now.weekday() - days.index(when.split()[-1])) % 7 or 7)
+    got = [x for x in log if d is None or datetime.date.fromtimestamp(x['at']) == d]
+    k = re.search(r' (open|play|watch|close|launch|listen)', t)
+    if k:
+        w = {'listen': 'play', 'launch': 'open'}.get(k[1], k[1]); got = [x for x in got if re.search({'open': r'\bopened\b', 'close': r'\bclosed\b'}.get(w, ''), x['say'], re.I) and re.search({'play': r'\bplay', 'watch': r'\bwatch|stremio|youtube'}.get(w, ''), x['ask'] + ' ' + x['say'], re.I)]
+        thing = keywords(re.sub(r' (open|play|watch|close|launch|listen)(ed)? ', ' ', t)) - {stem(w) for w in ('last', 'time', 'today', 'yesterday', 'just', 'recently', 'earlier', 'night', 'morning', 'thing', 'show', *days)}
+        if thing: got = [x for x in got if thing & keywords(x['ask'] + ' ' + x['say'])]
+    if not got: return {'say': f'I have nothing in the log for that{" " + day(datetime.datetime.combine(d, datetime.time(12)).timestamp()) if d else ""}.', 'plain': True}
+    clock = lambda x: datetime.datetime.fromtimestamp(x['at']).strftime('%I:%M %p').lstrip('0').lower()
+    if re.search(r' (?:last|just|when did) ', t) and when not in ('last night',): x = got[-1]; return {'say': f'{day(x["at"]).capitalize()} at {clock(x)} you said "{x["ask"][:120]}". I said: {x["say"][:160]}', 'plain': True}
+    return {'say': f'{day(got[-1]["at"]).capitalize()}: ' + '; '.join(f'{clock(x)}, {x["ask"][:60]}' for x in got[-5:]) + '.' + (f' That is the last 5 of {len(got)}.' if len(got) > 5 else ''), 'plain': True}
+def note_down(ask_, say):
+    """Keep what was asked and answered. Typed text and anything that looks secret is left out."""
+    if not mem['keep'] or not mine(): return
+    if re.match(r'\W*(?:(?:please|can you|jarvis)[, ]+)*type\b', ask_, re.I): ask_, say = 'type something', 'Asked to type.'
+    if re.search(SECRET, ask_ + ' ' + say, re.I): return
+    old = time.time() - 60 * 86400
+    with lock: mem['log'] = [x for x in mem['log'] if x['at'] > old][-1999:] + [{'at': int(time.time()), 'ask': ask_[:300], 'say': say[:300], 'by': 'jarvis' if P().get('jarvis') else 'phone'}]; save_mem()
+def memory(b):
+    """The Memory screen on your phone."""
+    with lock:
+        if isinstance(b.get('add'), str) and b['add']: r = remember(b['add']); return {**memory({}), 'say': r['say']}
+        if b.get('forget'): mem['facts'] = [x for x in mem['facts'] if x['id'] != b['forget']]; save_mem()
+        if b.get('clear') == 'facts': mem['facts'] = []; save_mem()
+        if b.get('clear') == 'log': mem['log'] = []; save_mem()
+        if isinstance(b.get('keep'), bool): mem['keep'] = b['keep']; save_mem()
+        return {'facts': [{**x, 'when': day(x['at'])} for x in mem['facts'][::-1]], 'keep': mem['keep'], 'count': len(mem['log']), 'log': [{'when': day(x['at']) + datetime.datetime.fromtimestamp(x['at']).strftime(' %I:%M %p').lower(), 'ask': x['ask'], 'say': x['say'], 'by': x.get('by', 'phone')} for x in mem['log'][-60:][::-1]]}
+
+# ---- Jarvis: a voice box on your main PC. It gets its own key, can only talk to this server, and is set up from your main phone.
+def jarvis(b):
+    ph = next((x for x in phones() if x.get('jarvis')), None); d = devs[0]; ctx.dev = d; do_ = b.get('do')
+    if do_ == 'setup':
+        if not can_reach(d): raise Offline(f'{d.name} is off or not reachable.')
+        if not ph:
+            ph = {'id': secrets.token_hex(4), 'name': 'Jarvis', 'jarvis': True, 'key': secrets.token_hex(16), 'pcs': [x.c['id'] for x in devs], 'ntfy': 'pcremote-' + secrets.token_hex(12), 'alerts': False, 'alerts_off': []}
+            with lock: phones().append(ph); save()
+        if not home_ip(): raise ValueError('Could not work out this server\'s address.')
+        cfg['jarvis_url'] = f'http://{home_ip()}:{PORT}'; save()
+        return newer('jarvis', {'do': 'setup', 'url': cfg['jarvis_url'], 'key': ph['key']}, timeout=40)
+    if do_ == 'remove':
+        with lock: cfg['phones'] = [x for x in phones() if not x.get('jarvis')]; save()
+        return newer('jarvis', {'do': 'remove'}, timeout=15)
+    return newer('jarvis', {'do': do_, 'on': b.get('on') is True} if do_ in ('deaf', 'quiet') else {'do': 'state'})
+def jarvis_link(d):
+    """If this server got a new home address, tell Jarvis."""
+    if d is not devs[0] or not any(x.get('jarvis') for x in phones()) or not home_ip(): return
+    u = f'http://{home_ip()}:{PORT}'
+    if u != cfg.get('jarvis_url'): helper('jarvis', {'do': 'url', 'url': u}); cfg['jarvis_url'] = u; save()
+def can_reach(d): return d.seen['data'] is not None
 
 def tick():
     """Runs the shut down timers."""
@@ -1203,11 +1351,17 @@ def which(text):
     return text
 
 def ask(text, taught=False):
+    r = answer_to(text, taught)
+    if not r.pop('unlogged', False) and not taught and text.strip(): note_down(re.sub(r'\s+', ' ', text).strip(), r.get('say', ''))
+    return r
+def answer_to(text, taught=False):
+    # Speech often adds an ending, and "closed Discord" must never open it.
+    text = re.sub(r'(^\W*|\b(?:and|then) |, ?)(open|close|play|launch|mute|pause)(?:s|d|ed)\b(?= \w)', r'\1\2', text, flags=re.I)
     m = re.match(r"\W*(?:ok |okay |hey )?(?:when|whenever|if) i say[,:]? [\"'\u201c]?(.+?)[\"'\u201d]?[,:]? (?:then |you should |please |i want you to )*((?:" + VERBS + r")\b.+)$", text.strip(), re.I)
     if m and not taught: return teach(m[1], m[2])
     m = re.match(r'\W*forget (?:the phrase |about )?(.+)$', text.strip(), re.I)
     if m and any(p['say'] == norm(m[1]) for p in phrases()):
-        if P() is not cfg: raise ValueError('Only the main phone can change that.')
+        if not mine(): raise ValueError('Only the main phone can change that.')
         with lock: cfg['phrases'] = [p for p in phrases() if p['say'] != norm(m[1])]; save()
         return {'say': 'Forgotten.'}
     if not taught and (do := learned(text)): return ask(do, True)
@@ -1217,6 +1371,7 @@ def ask(text, taught=False):
         if P() is not cfg: return {'say': 'Only the main phone can do that.'}
         if re.search(r' (restart|reboot) ', t): return {'say': 'Restart the server PC?', 'confirm': 'server'}
         return {'say': 'I can only restart the server PC, because everything else runs through it.'}
+    if mine() and not taught and (r := memory_ask(text)): return r
     if smart() and online() and (r := smart_quick(text)): return r
     if (k := about(t)) and not re.search(r' (open|play|watch|google|search|remind) ', t): return tell(k, t)
     text = which(text); r = ask_pc(text)
@@ -1538,7 +1693,7 @@ class H(http.server.BaseHTTPRequestHandler):
             if not ctx.phone: self.out(401, {'error': 'Wrong key'}); return False
             if not ctx.phone.get('used'):
                 with lock: ctx.phone['used'] = True; save()
-                notify('phone', 'A new phone connected to PC Remote. If that was not you, remove it under More, Phones.', cfg)
+                if not ctx.phone.get('jarvis'): notify('phone', 'A new phone connected to PC Remote. If that was not you, remove it under More, Phones.', cfg)
         return True
     def pick(self):
         """The page says which PC it is showing. Never fall back to a different PC than the one asked for."""
@@ -1560,7 +1715,7 @@ class H(http.server.BaseHTTPRequestHandler):
                        'job': dict(D().job), 'server': stats(), 'settings': {'ip': D().c['main_ip'] if own else '', 'mac': D().c.get('main_mac', '') if own else '', 'nicknames': D().c.get('nicknames', {}) if own else {}, 'alerts': bool(P().get('alerts')), 'dlalert': wants('dl', P()), 'auto': bool(cfg.get('auto_update')), 'yt': bool(cfg.get('yt_key')), 'topic': P()['ntfy'], 'ai': ', then '.join(dict.fromkeys(p['name'] for p in providers()))}})
     def do_POST(self):
         if not self.ok() or not self.pick(): return
-        if P() is not cfg and self.path in OWNER: return self.out(400, {'error': 'Only the main phone can change that.'})
+        if P() is not cfg and self.path in OWNER and not (P().get('jarvis') and self.path == '/api/choice'): return self.out(400, {'error': 'Only the main phone can change that.'})
         try:
             n = int(self.headers.get('Content-Length', 0))
             if self.path == '/api/voice':
@@ -1626,6 +1781,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 except OSError: raise Refused('Could not reach ntfy. Check the server has internet, then try again.') from None
             elif p == '/api/alerts': r = alerts(b)
             elif p == '/api/phones': r = manage(b)
+            elif p == '/api/memory': r = memory(b)
+            elif p == '/api/jarvis': r = jarvis(b)
+            elif p == '/api/ai': r = other_ai(b)
             elif p == '/api/smart':
                 if b.get('on') is True and not (devs[0].seen['data'] or {}).get('screen'): raise ValueError('First run "5 - Set trackpad PIN" on your PC and say yes to seeing the screen.' if devs[0].seen['data'] else 'Turn your PC on first.')
                 with lock: cfg['smart'] = b.get('on') is True; save()

@@ -280,6 +280,12 @@ function Start-Tray {
       $script:Tray.Text = $(if ($script:Paused) { 'PC Remote is paused' } else { 'PC Remote is on' })
     })
     $c = $m.Items.Add('Cancel shutdown'); $c.add_Click({ $script:Pending = $null; $script:Night = $null; $script:NightMsg = '' })
+    $script:JItem = $m.Items.Add('Listen for "Jarvis"'); $script:JItem.add_Click({ Set-Mark $JWake (-not (Test-Path $JWake)) })
+    $script:JLoud = $m.Items.Add('Jarvis talks out loud'); $script:JLoud.add_Click({ Set-Mark $JQuiet (-not (Test-Path $JQuiet)) })
+    $m.add_Opening({
+      foreach ($i in $script:JItem, $script:JLoud) { $i.Visible = Test-Path (Join-Path $JDir 'ready.txt') }
+      $script:JItem.Checked = Test-Path $JWake; $script:JLoud.Checked = -not (Test-Path $JQuiet)
+    })
     $n.ContextMenuStrip = $m; $n.Visible = $true; $script:Tray = $n
   } catch { Log "tray icon not available: $_"; $script:Tray = $null }
 }
@@ -325,6 +331,94 @@ function Get-Update {
   Copy-Item (Join-Path $tmp '*') $Dir -Force
   $script:RestartFor = [string]$l.version
   return $true
+}
+# ---- Jarvis: an optional voice for this PC, set up from your main phone. His microphone can only be turned on here, at the PC.
+$JDir = [IO.Path]::GetFullPath((Join-Path $Dir 'jarvis')); $JLink = Join-Path $Dir 'jarvis.json'; $JWake = Join-Path $Dir 'jarvis-wake.txt'; $JQuiet = Join-Path $Dir 'jarvis-quiet.txt'
+$JParts = 'jarvis.py','jarvis-setup.ps1','jarvis-requirements.txt'
+$script:JRun = $null; $script:JNext = (Get-Date).AddSeconds(4); $script:JFails = 0; $script:JSince = Get-Date; $script:JCheck = (Get-Date).AddSeconds(60); $script:JTries = 0; $script:JNew = $false
+function Read-Small([string]$f) { try { [IO.File]::ReadAllText($f).Trim() } catch { '' } }
+function Get-JarvisParts {
+  # Same rules as updates: the fixed address, and every file must match its listed hash.
+  $l = Get-Latest $true; if ([int]$l.version -ne $Version) { throw 'Update PC Remote first, then set Jarvis up.' }
+  $sha = [Security.Cryptography.SHA256]::Create(); $sum = { param($b) [BitConverter]::ToString($sha.ComputeHash([byte[]]$b)) -replace '-', '' }
+  $got = @{}
+  foreach ($n in $JParts) {
+    $want = [string]$l.extra.$n; if (-not $want) { throw 'The update is still being published. Try again in 5 minutes.' }
+    $f = Join-Path $Dir $n; if ((Test-Path $f) -and (& $sum ([IO.File]::ReadAllBytes($f))) -eq $want) { continue }
+    $b = Get-Bytes "main-pc/files/$n"; if ((& $sum $b) -ne $want) { throw 'The update is still being published. Try again in 5 minutes.' }
+    $got[$n] = $b
+  }
+  foreach ($n in $got.Keys) { [IO.File]::WriteAllBytes((Join-Path $Dir $n), $got[$n]) }
+  @($got.Keys)
+}
+function Get-JarvisTask([string]$file) {
+  # A number left over from before a restart may belong to another program now, so check it started before it was written down.
+  $f = Join-Path $JDir $file; $n = 0; if (-not [int]::TryParse((Read-Small $f), [ref]$n) -or $n -le 0) { return }
+  $q = Get-Process -Id $n -ErrorAction SilentlyContinue
+  try { if ($q -and $q.StartTime -le (Get-Item $f).LastWriteTime.AddSeconds(2)) { $q } } catch {}
+}
+function Stop-Jarvis {
+  foreach ($f in 'setup-pid.txt','pid.txt') { $q = Get-JarvisTask $f; if ($q) { Stop-Process -Id $q.Id -Force -ErrorAction SilentlyContinue }; $f = Join-Path $JDir $f; if (Test-Path $f) { Remove-Item $f -Force -ErrorAction SilentlyContinue } }
+  $script:JRun = $null
+  Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith("$JDir\", 'OrdinalIgnoreCase') } | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+}
+function Start-JarvisSetup {
+  Stop-Jarvis; [void](New-Item -ItemType Directory -Force $JDir); [IO.File]::WriteAllText((Join-Path $JDir 'setup.txt'), '0|Starting')
+  $a = @{ FilePath=(Get-Process -Id $PID).Path; PassThru=$true; ArgumentList="-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $Dir 'jarvis-setup.ps1')`"" }
+  if ($env:OS -eq 'Windows_NT') { $a.WindowStyle = 'Hidden' }
+  $q = Start-Process @a; [IO.File]::WriteAllText((Join-Path $JDir 'setup-pid.txt'), "$($q.Id)"); $script:JNew = $true; Log 'setting up Jarvis'
+}
+function Watch-Jarvis {
+  if ((Get-Date) -lt $script:JNext) { return }
+  $script:JNext = (Get-Date).AddSeconds(5); if (-not (Test-Path $JLink)) { return }
+  if (Get-JarvisTask 'setup-pid.txt') { return }
+  $ready = Join-Path $JDir 'ready.txt'
+  if (-not (Test-Path $ready)) {
+    # The PC was turned off part way through setting up, so carry on.
+    if ((Read-Small (Join-Path $JDir 'setup.txt')) -match '^\d' -and $script:JTries -lt 2 -and (Test-Path (Join-Path $Dir 'jarvis-setup.ps1'))) { $script:JTries++; Start-JarvisSetup }
+    return
+  }
+  if (($script:JRun -and -not $script:JRun.HasExited) -or (Get-JarvisTask 'pid.txt')) {
+    if ($script:JFails -and ((Get-Date) - $script:JSince).TotalMinutes -gt 5) { $script:JFails = 0 }
+    if ($script:JCheck -and (Get-Date) -gt $script:JCheck) {
+      $script:JCheck = $null
+      if ((Read-Small $ready) -ne "$Version") {
+        try {
+          $new = @(Get-JarvisParts)
+          if ($new -match 'setup|requirements') { Remove-Item $ready -Force; Start-JarvisSetup; $script:JNew = $false }
+          else { if ($new.Count) { Stop-Jarvis }; [IO.File]::WriteAllText($ready, "$Version") }
+        } catch { Log "Jarvis files: $($_.Exception.Message)"; $script:JCheck = (Get-Date).AddHours(1) }
+      }
+    }
+    return
+  }
+  if ($script:JRun) {
+    $script:JRun = $null; $script:JFails++; Log "Jarvis stopped ($($script:JFails))"
+    $script:JNext = (Get-Date).AddSeconds([Math]::Min(1800, 5 * [Math]::Pow(3, $script:JFails))); return
+  }
+  $script:JRun = Start-Process (Join-Path $JDir 'env\Scripts\pythonw.exe') ('"' + (Join-Path $Dir 'jarvis.py') + '"') -WorkingDirectory $JDir -PassThru; $script:JSince = Get-Date; Log 'started Jarvis'
+  if ($script:JNew) { $script:JNew = $false; Tell 'Jarvis is ready. Right-click this icon to let him listen, or press Ctrl+Alt+J.' }
+}
+function Set-Mark([string]$f, [bool]$on) { if ($on) { [IO.File]::WriteAllText($f, 'yes') } elseif (Test-Path $f) { Remove-Item $f -Force } }
+function Use-Jarvis($b) {
+  $do = [string]$b.do; $url = [string]$b.url; $okUrl = $url -match '\Ahttp://\d{1,3}(\.\d{1,3}){3}:\d{2,5}\z'
+  if ($do -eq 'setup') {
+    if (-not $okUrl -or [string]$b.key -notmatch '\A[0-9a-f]{32}\z') { throw 'That did not look right. Try again.' }
+    [void](Get-JarvisParts); [IO.File]::WriteAllText($JLink, (ConvertTo-Json @{ url=$url; key=[string]$b.key })); $script:JTries = 0; $script:JFails = 0; $script:JNext = Get-Date; Start-JarvisSetup
+  }
+  if ($do -eq 'url' -and $okUrl -and (Test-Path $JLink)) { $k = (Get-Content $JLink -Raw | ConvertFrom-Json).key; [IO.File]::WriteAllText($JLink, (ConvertTo-Json @{ url=$url; key=$k })) }
+  if ($do -eq 'quiet') { Set-Mark $JQuiet ($b.on -eq $true) }
+  if ($do -eq 'deaf') { Set-Mark $JWake $false }  # listening can be turned off from the phone, never on
+  if ($do -eq 'remove') {
+    Stop-Jarvis; Start-Sleep 1; foreach ($f in $JLink, $JWake, $JQuiet) { Set-Mark $f $false }
+    foreach ($n in 'ready.txt','setup.txt') { Set-Mark (Join-Path $JDir $n) $false }
+    # Thousands of small files, so let Windows clear them in the background.
+    if (Test-Path $JDir) { $old = "$JDir-old-$(Get-Random)"; try { Move-Item $JDir $old } catch { $old = $JDir }; if ($env:OS -eq 'Windows_NT') { Start-Process cmd.exe "/c rmdir /s /q `"$old`"" -WindowStyle Hidden } else { Remove-Item $old -Recurse -Force } }
+    Log 'removed Jarvis'
+  }
+  $busy = [bool](Get-JarvisTask 'setup-pid.txt'); $pct, $step = (Read-Small (Join-Path $JDir 'setup.txt')) -split '\|', 2; $n = 0; [void][int]::TryParse([string]$pct, [ref]$n)
+  @{ ready=((Test-Path (Join-Path $JDir 'ready.txt')) -and -not $busy); busy=$busy; percent=$n; step=[string]$step; failed=$(if ($pct -eq 'failed') { [string]$step } else { '' })
+     on=[bool](Get-JarvisTask 'pid.txt'); state=(Read-Small (Join-Path $JDir 'state.txt')); listen=(Test-Path $JWake); quiet=(Test-Path $JQuiet) }
 }
 function Run-Restart {
   if (-not $script:RestartFor) { return }
@@ -877,6 +971,10 @@ function Handle($client) {
     catch { Log "update failed: $_"; Send-Json $s 400 @{ error="Update failed: $($_.Exception.Message)" } }
     return
   }
+  if ($method -eq 'POST' -and $path -eq '/api/jarvis') {
+    try { Send-Json $s 200 (Use-Jarvis $body) } catch { $m = [string]$_.Exception.Message; Log "jarvis: $m"; Send-Json $s 400 @{ error=$(if ($m -match '^(Update|The update|That did)') { $m } else { 'That PC could not do it. Check its internet, then try again.' }) } }
+    return
+  }
   if ($method -eq 'POST' -and $path -eq '/api/play') {
     # Only YouTube, YouTube Music, Stremio and Google search pages.
     $u = [string]$body.url
@@ -956,7 +1054,7 @@ while ($true) {
       } elseif (((Get-Date) - $w.T).TotalSeconds -gt 10) { $waiting.Remove($w); $w.C.Close() }
     }
     if (-not $Test) { [PCR.In]::LetGo() }
-    Run-Tray; Run-Restart; Run-Night; Run-Pending; Watch-Downloads; Watch-Games
+    Run-Tray; Run-Restart; Run-Night; Run-Pending; Watch-Downloads; Watch-Games; Watch-Jarvis
   } catch { Log "loop error: $_" }
   Start-Sleep -Milliseconds $(if (((Get-Date) - $script:LastInput).TotalSeconds -lt 3) { 5 } else { 60 })
 }

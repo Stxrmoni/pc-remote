@@ -1,6 +1,8 @@
 # Private keys and personal settings. Never commit these.
 config.json
 config.json.tmp
+memory.json*
+jarvis.json
 *.bak
 key.txt
 pin.txt

@@ -30,6 +30,8 @@ Control a Windows PC from your phone: open apps, change the volume, use a trackp
 
 - Turn the main PC on with Wake-on-LAN, then open your apps
 - Type or dictate requests like "turn on my PC and open Roblox Studio"
+- Remember things and look back at what you asked
+- Jarvis, an optional voice on your main PC
 - Optional free AI for vaguer requests, using [Groq](https://groq.com) with [OVHcloud](https://www.ovhcloud.com) as a backup
 - Phone alerts through [ntfy](https://ntfy.sh), with a switch for each one
 
@@ -125,6 +127,22 @@ Port 8443 keeps it from replacing another app that already uses the main address
 
 Then open the `https://...ts.net:8443` address it shows, with `/#` and your key on the end. Recordings are sent to Groq to be turned into text.
 
+## Jarvis
+
+A voice for your main PC. Say "Jarvis, open Siege", or press **Ctrl + Alt + J** and just talk. He answers out loud.
+
+Set him up from your phone under **More > Jarvis**. He downloads about 1.3 GB, uses about 2 GB of disk space and about 1.6 GB of memory while running, and doesn't need admin rights. To have him wait for his name, right-click the PC Remote icon near the clock and tick **Listen for "Jarvis"**. His microphone can only be turned on there, never from a phone.
+
+Everything he hears is worked out on the PC. Only the words go to your own server, which treats them like something you typed. His parts have fixed versions and are checked before they're used.
+
+## Memory
+
+Say "remember that my maths test is on Friday", then ask "when is my maths test?" Things you asked are also kept in a log for 60 days, so "what did I open yesterday?" works. You can see, delete or turn it all off under **More > Memory**. It's kept on the server, leaves out passwords, PINs, card numbers and typed text, and only your main phone and Jarvis can use it. When a request goes to the AI, remembered things that match it are sent too.
+
+## A shared AI address
+
+Programs like [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) join several free AIs into one address. If you run one, add it under **More > AI control**. It's tried after Groq.
+
 ## Updates
 
 PC Remote checks this repo and shows a button when there's a new version. Nothing installs until you tap **Update**, unless you turn on automatic updates in Settings. Each file is checked against the published list, and the previous version comes back if the new one won't start. If you fork this, change the update address in `helper.ps1` and `server.py`.
@@ -154,6 +172,8 @@ rm -r ~/pc-remote
 If you use the ufw firewall, also remove its rules for port 8770.
 
 ## Credits
+
+Jarvis uses [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) by Kyutai for his voice (model under CC BY 4.0), [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) by NVIDIA to understand speech (CC BY 4.0), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), [Silero VAD](https://github.com/snakers4/silero-vad) and [uv](https://github.com/astral-sh/uv). They're downloaded when you set him up and aren't part of this repo.
 
 QR codes use [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator) by Kazuhiko Arase, under the MIT license.
 
