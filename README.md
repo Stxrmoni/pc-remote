@@ -69,6 +69,16 @@ Say "when I say game time, open Siege and join VC1", or tap **Teach it**. You ca
 
 Built-in commands include pause, next song, "volume 40", "google how to tie a tie" and "shut down in 30 minutes".
 
+## Asking about things
+
+Under **Connections** you can add your town, a Roblox game, a Minecraft server, a calendar link, a Bambu printer or Steam. Then ask "how many people are playing my game?" or "how long is left on my print?" These answers come straight from each service. Other questions go to the AI. With alerts on, you hear when the Minecraft server goes down, a print finishes or your game gets busy.
+
+Calendar links and keys stay in the server's private settings file. The printer connection only reads its status.
+
+## Seeing the screen
+
+On a Windows PC, run **5 - Set trackpad PIN** and say yes to seeing the screen. Then tap **See screen**: tap to click, slide to scroll, hold to right-click or drag, and use two fingers to zoom. It has no sound, uses a lot of mobile data, and the PC shows a message when someone starts watching. Nothing is recorded.
+
 ## Playing music
 
 Say or type "play Christmas hits". It opens a YouTube Music search, or starts playing if you add a free YouTube Data API key in Settings. Searches are sent to Google.

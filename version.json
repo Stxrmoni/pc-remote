@@ -1,26 +1,26 @@
 {
- "version": 7,
+ "version": 8,
  "notes": [
-  "Teach it your own phrases: 'when I say game time, open Siege and join VC1'",
-  "Ask for a YouTuber on YouTube and it plays their newest video",
-  "New: pause, next song, volume 40, google something, shut down in 30 minutes",
-  "Understands more, like 'siege' or 'jump on with the guys'"
+  "See screen: view your PC and tap, scroll, drag and zoom",
+  "Ask about your Roblox game, Minecraft server, 3D print, weather, calendar or Steam friends (set up under Connections)",
+  "Ask general questions",
+  "Fixed: 'my Minecraft server' no longer switches to the server PC"
  ],
  "main": {
-  "helper.ps1": "290047d8c26bfedf0bff49264d49c663e91d28b547c661e1e327a42bd492ccfc",
-  "page.html": "10f093bcd6faea7559cbd9bb0e8e4d2a073202d1e921ddc769546ba5a9945d2e",
+  "helper.ps1": "b404b015a9f859dcdedd808eca09eeeadf108d8e2bd44632e833339bdfdd170d",
+  "page.html": "6f684768e787ad6144a8018fbcf1c9658d0bcc412a1be583148f11682ef2324b",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
   "addapps.ps1": "d6d91cd94aa2bb9256e0ffa1b14519060c1f9eaff6682bdd268f6301f237f752",
   "games.ps1": "61d87b139208c30e5a9e95efb8aa35a481f5567d5415657a55d6da734b386913",
   "pair.ps1": "25413361a1001a32329f6327479c892bfba25b0582a0febb13f7d7a1056159a1",
   "pair-template.html": "7edcb06b94adc53ae34e459d44dd12a54bb155969880e65e3a2b66167ee0bea4",
-  "pin.ps1": "c257ba757e2cbe3ee4a2b8ee56d36ffc82e480ae8b0489052066cc0215b596b3",
-  "version.txt": "10159baf262b43a92d95db59dae1f72c645127301661e0a3ce4e38b295a97c58"
+  "pin.ps1": "23c6f15874737ece7b8ae9dee3c45062ff6197764e2f2bb472b30a549150951c",
+  "version.txt": "aa67a169b0bba217aa0aa88a65346920c84c42447c36ba5f7ea65f422c1fe5d8"
  },
  "server": {
-  "server.py": "a75c7bc4301861056482825d571d665bc363d5195315f7e0364afe74f25e01f2",
-  "page.html": "10f093bcd6faea7559cbd9bb0e8e4d2a073202d1e921ddc769546ba5a9945d2e",
+  "server.py": "40132746d23cb932cd558e76864aa3d56ab69fe92a1b7d65ab17b4bf76c6d73e",
+  "page.html": "6f684768e787ad6144a8018fbcf1c9658d0bcc412a1be583148f11682ef2324b",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
-  "version.txt": "10159baf262b43a92d95db59dae1f72c645127301661e0a3ce4e38b295a97c58"
+  "version.txt": "aa67a169b0bba217aa0aa88a65346920c84c42447c36ba5f7ea65f422c1fe5d8"
  }
 }

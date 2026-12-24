@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """PC Remote server. Wakes the main PC, passes button presses to its helper, looks after this PC. Standard library only."""
-import base64, difflib, glob, hashlib, html, http.server, ipaddress, json, os, re, secrets, shutil, socket, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, hmac
+import base64, datetime, difflib, glob, hashlib, html, http.server, ipaddress, json, os, re, secrets, shutil, socket, ssl, struct, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, hmac
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 CFG = os.path.join(DIR, 'config.json')
@@ -558,20 +558,22 @@ def ai(text):
     opts = {a['name']: [a['id']] for a in D().c.get('apps', [])}
     opts.update({'button: ' + g['name']: g['apps'] for g in D().c.get('groups', [])})
     nick = '; '.join(f'"{k}" means {n[0]}' for k, v in D().c.get('nicknames', {}).items() if (n := names([v])))
-    schema = {'type': 'object', 'required': ['open', 'action', 'music', 'youtube', 'watch', 'season', 'episode'], 'additionalProperties': False, 'properties': {
-        'open': {'type': 'array', 'items': {'type': 'string', 'enum': list(opts) or ['none']}}, 'action': {'type': 'string', 'enum': ['none', *ACTS]}, 'music': {'type': 'string'}, 'youtube': {'type': 'string'}, 'watch': {'type': 'string'}, 'season': {'type': 'integer'}, 'episode': {'type': 'integer'}}}
+    schema = {'type': 'object', 'required': ['open', 'action', 'music', 'youtube', 'watch', 'season', 'episode', 'info', 'answer'], 'additionalProperties': False, 'properties': {
+        'open': {'type': 'array', 'items': {'type': 'string', 'enum': list(opts) or ['none']}}, 'action': {'type': 'string', 'enum': ['none', *ACTS]}, 'music': {'type': 'string'}, 'youtube': {'type': 'string'}, 'watch': {'type': 'string'}, 'season': {'type': 'integer'}, 'episode': {'type': 'integer'}, 'info': {'type': 'string', 'enum': ['none', *INFO]}, 'answer': {'type': 'string'}}}
     sysm = ('You control a home PC. For the request, pick what to open and at most one action. Pick only things that clearly fit it. '
             'People use slang and short names: r6 is Rainbow Six Siege, vc is a Discord voice channel, a sesh is a gaming session. '
             'Respect "do not". If nothing fits, use an empty list and "none". The PC wakes by itself if something is opened. '
             'If they want particular music, an artist or a mood played, put a short search in "music" and do not also open a music app; otherwise "music" is "". Playing a game means opening it. '
             'If they want a YouTuber, or a video on YouTube that is not music, put the name or search in "youtube" instead, and do not also open YouTube; otherwise "youtube" is "". '
             'If they want to watch a particular movie or TV show, put just its title in "watch", with season and episode numbers or 0, and do not also open Stremio; otherwise "watch" is "". '
-            'Reply with only JSON like {"open": ["exact name"], "action": "none", "music": "", "youtube": "", "watch": "", "season": 0, "episode": 0}. '
+            f'If they ask about one of these, set "info" to it, otherwise "none": {", ".join(INFO)}. '
+            'If it is a general question or chat instead of a request, reply in "answer" in one to three short plain sentences, saying so if it needs live information you do not have; otherwise "answer" is "". '
+            'Reply with only JSON like {"open": ["exact name"], "action": "none", "music": "", "youtube": "", "watch": "", "season": 0, "episode": 0, "info": "none", "answer": ""}. '
             f'Things you can open: {json.dumps(list(opts))}. Actions: {json.dumps(["none", *ACTS])}. ' + (nick and 'Nicknames: ' + nick + '. ') + ('About this person: ' + cfg['about'] if cfg.get('about') else ''))
     # The backup only takes 1,000 characters in total, so it gets short instructions and as many names as fit.
-    brief = ('Control a PC. Reply only JSON: {"open":[],"action":"none","music":"","youtube":"","watch":"","season":0,"episode":0}. '
+    brief = ('Control a PC. Reply only JSON: {"open":[],"action":"none","music":"","youtube":"","watch":"","season":0,"episode":0,"answer":""}. '
              'open: names copied from List, only ones they want. music: search words if they want music (not a music app too). youtube: a YouTuber or video they want. '
-             'watch: movie or show title, with season/episode (not Stremio too). Playing a game = open it. '
+             'watch: movie or show title, with season/episode (not Stremio too). Playing a game = open it. answer: 1-2 sentences, only if it is a question. '
              'Slang: r6 = Rainbow Six Siege, vc = voice channel. action: none, ' + ', '.join(ACTS) + '. List: ')
     short = {}
     for n in sorted(opts, key=lambda n: not n.startswith('button: ')):
@@ -591,7 +593,7 @@ def ai(text):
             for n in d['open'][:8]:
                 for i in names_ok.get(n, []):
                     if i not in ids: ids.append(i)
-            return ids, d.get('action') if d.get('action') in ACTS else 'none', str(d.get('music') or '').strip()[:120], (str(d['watch']).strip()[:100], num(d.get('season')), num(d.get('episode'))) if str(d.get('watch') or '').strip() else None, str(d.get('youtube') or '').strip()[:120]
+            return ids, d.get('action') if d.get('action') in ACTS else 'none', str(d.get('music') or '').strip()[:120], (str(d['watch']).strip()[:100], num(d.get('season')), num(d.get('episode'))) if str(d.get('watch') or '').strip() else None, str(d.get('youtube') or '').strip()[:120], (d.get('info') if d.get('info') in INFO else '', re.sub(r'\s+', ' ', str(d.get('answer') or '')).strip()[:600])
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
             print(f'{p["name"]} failed: {type(e).__name__} {getattr(e, "code", "")}', flush=True)
     return None
@@ -617,11 +619,220 @@ def hear(audio, kind):
 def ask_ai(text, fallback):
     r = ai(text)
     if r is None: return {'say': fallback}
-    ids, act, music, show, video = r
+    ids, act, music, show, video, (info, answer) = r
+    if info: return tell(info, ' ' + norm(text) + ' ')
     if ACTS.get(act) in ASKS: return sure(ACTS[act])
     if ids or music or show or video or act == 'turn_on': return {'say': start(ids, extra(r))}
     if act != 'none': helper('action', {'action': ACTS[act]}); return {'say': 'Done: ' + act.replace('_', ' ') + '.'}
+    if answer: return {'say': answer, 'plain': True}
     return {'say': 'I could not match that to anything I can do. Try naming an app.'}
+
+# ---- Things you can ask about. Each one is off until it is filled in under Connections, and answers come straight from the service.
+LINKS = {'place': r'.{2,60}', 'roblox': r'\d{4,20}', 'minecraft': r'[\w.-]{1,100}(:\d{1,5})?', 'calendar': r'https://\S{10,500}', 'steam_key': r'[0-9A-Fa-f]{32}', 'steam_id': r'\d{17}',
+         'bambu_ip': r'\d{1,3}(\.\d{1,3}){3}', 'bambu_code': r'[\w-]{6,20}', 'bambu_serial': r'[A-Za-z0-9]{8,30}'}
+WHERE = {'weather': os.environ.get('T_WEATHER', 'https://api.open-meteo.com'), 'geo': os.environ.get('T_GEO', 'https://geocoding-api.open-meteo.com'), 'rapis': os.environ.get('T_RAPIS', 'https://apis.roblox.com'), 'rgames': os.environ.get('T_RGAMES', 'https://games.roblox.com'), 'steam': os.environ.get('T_STEAM', 'https://api.steampowered.com')}
+def link(k): return (cfg.get('links') or {}).get(k, '')
+def need(k, what):
+    if not link(k): raise ValueError(f'Set up {what} under Connections first.')
+    return link(k)
+def getj(u):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': 'pc-remote/1.0'}), timeout=10) as x: return json.loads(x.read(3_000_000))
+    except (OSError, ValueError): raise ValueError('That service is not answering right now.')
+def connect(b):
+    new = dict(cfg.get('links') or {})
+    for k, pat in LINKS.items():
+        v = str(b.get(k) or '').strip()
+        if k == 'roblox' and (m := re.search(r'/games/(\d+)', v)): v = m[1]
+        if k == 'calendar': v = re.sub(r'^webcals?://', 'https://', v)
+        if v == 'remove': new.pop(k, None)
+        elif v:
+            if not re.fullmatch(pat, v): raise ValueError(f'The {k.replace("_", " ")} does not look right.')
+            new[k] = v
+    if new.get('bambu_ip') and not ipaddress.ip_address(new['bambu_ip']).is_private: raise ValueError('The printer address should be a home network address.')
+    with lock: cfg['links'] = new; save()
+    return {'say': 'Saved.'}
+
+def weather():
+    g = getj(WHERE['geo'] + '/v1/search?' + urllib.parse.urlencode({'name': need('place', 'your town'), 'count': 1})).get('results')
+    if not g: raise ValueError('I could not find that town. Check it under Connections.')
+    d = getj(WHERE['weather'] + '/v1/forecast?' + urllib.parse.urlencode({'latitude': g[0]['latitude'], 'longitude': g[0]['longitude'], 'timezone': 'auto', 'forecast_days': 2, 'current': 'temperature_2m', 'daily': 'temperature_2m_max,temperature_2m_min,precipitation_probability_max'}))
+    y = d['daily']; r = lambda k, i: round(y[k][i] or 0); rain = r('precipitation_probability_max', 0)
+    tip = 'Take a jacket. ' if r('temperature_2m_max', 0) < 20 else ''
+    return f'{g[0]["name"]}: {round(d["current"]["temperature_2m"])} degrees now, top of {r("temperature_2m_max", 0)}, {rain}% chance of rain. {tip}{"Take an umbrella. " if rain >= 60 else ""}Tomorrow: {r("temperature_2m_min", 1)} to {r("temperature_2m_max", 1)}, {r("precipitation_probability_max", 1)}% chance of rain.'
+
+def roblox_now():
+    place = need('roblox', 'your Roblox game'); c = cfg['links']
+    if c.get('roblox_for') != place:
+        u = getj(f'{WHERE["rapis"]}/universes/v1/places/{place}/universe').get('universeId')
+        if not u: raise ValueError('I could not find that Roblox game.')
+        with lock: c.update(roblox_uni=int(u), roblox_for=place); save()
+    g = getj(f'{WHERE["rgames"]}/v1/games?universeIds={c["roblox_uni"]}').get('data')
+    if not g: raise ValueError('I could not find that Roblox game.')
+    return g[0]
+def roblox():
+    g = roblox_now(); n = g.get('playing', 0)
+    return f'{g["name"]}: {n:,} {"person" if n == 1 else "people"} playing right now, {g.get("visits", 0):,} visits and {g.get("favoritedCount", 0):,} favourites.'
+
+def mc_now():
+    """Ask a Minecraft server for its status, the same way the game's server list does."""
+    host, _, port = need('minecraft', 'your Minecraft server').partition(':'); port = int(port or 25565)
+    def vi(n):
+        o = b''
+        while True:
+            b = n & 0x7f; n >>= 7; o += bytes([b | (0x80 if n else 0)])
+            if not n: return o
+    def pack(d): return vi(len(d)) + d
+    with socket.create_connection((host, port), timeout=5) as k:
+        f = k.makefile('rb'); h = host.encode()
+        k.sendall(pack(b'\0' + vi(767) + vi(len(h)) + h + struct.pack('>H', port) + b'\1') + pack(b'\0'))
+        def rv():
+            n = 0
+            for i in range(5):
+                b = f.read(1)
+                if not b: raise ValueError('no reply')
+                n |= (b[0] & 0x7f) << (7 * i)
+                if not b[0] & 0x80: return n
+            raise ValueError('bad reply')
+        rv(); rv(); return json.loads(f.read(min(rv(), 1_000_000)))
+def minecraft():
+    try: p = mc_now()['players']
+    except (OSError, KeyError, ValueError) as e:
+        if 'Set up' in str(e): raise
+        return 'Your Minecraft server is not answering, so it may be down.'
+    who = [str(x.get('name'))[:20] for x in p.get('sample') or []][:10]
+    return f'Your Minecraft server is up with {p["online"]} of {p["max"]} players on' + (': ' + ', '.join(who) if who else '') + '.'
+
+def steam():
+    k, i = need('steam_key', 'Steam'), need('steam_id', 'Steam')
+    f = (getj(f'{WHERE["steam"]}/ISteamUser/GetFriendList/v1/?key={k}&steamid={i}&relationship=friend').get('friendslist') or {}).get('friends', [])
+    ids = ','.join(str(x['steamid']) for x in f[:100])
+    p = getj(f'{WHERE["steam"]}/ISteamUser/GetPlayerSummaries/v2/?key={k}&steamids={ids}')['response']['players'] if ids else []
+    on = sorted((x for x in p if x.get('personastate')), key=lambda x: 'gameextrainfo' not in x)
+    return 'None of your Steam friends are online.' if not on else f'{len(on)} online on Steam: ' + ', '.join(x['personaname'][:24] + (f' (playing {x["gameextrainfo"][:40]})' if x.get('gameextrainfo') else '') for x in on[:8]) + '.'
+
+def events(text, days):
+    """Read a calendar feed. Covers one-off events and simple daily, weekly, monthly and yearly repeats."""
+    from zoneinfo import ZoneInfo
+    def when(p, v):
+        if re.fullmatch(r'\d{8}', v): return datetime.datetime.strptime(v, '%Y%m%d'), True
+        d = datetime.datetime.strptime(v[:15], '%Y%m%dT%H%M%S'); z = re.search(r'TZID="?([^;:"]+)', p)
+        try: tz = datetime.timezone.utc if v.endswith('Z') else ZoneInfo(z[1]) if z else None
+        except (KeyError, ValueError, OSError): tz = None
+        return (d.replace(tzinfo=tz).astimezone().replace(tzinfo=None) if tz else d), False
+    out = []
+    for blk in re.sub(r'\r?\n[ \t]', '', text).split('BEGIN:VEVENT')[1:]:
+        f, ex = {}, set()
+        for l in blk.split('END:VEVENT')[0].splitlines():
+            a, _, v = l.partition(':'); n = a.split(';')[0].upper()
+            try:
+                if n == 'EXDATE': ex |= {when(a, x)[0].date() for x in v.split(',')}
+                else: f.setdefault(n, (a, v))
+            except ValueError: pass
+        try: st, allday = when(*f['DTSTART']); end = when(*f['DTEND'])[0] if 'DTEND' in f else st
+        except (KeyError, ValueError): continue
+        if f.get('STATUS', ('', ''))[1] == 'CANCELLED': continue
+        r = dict(x.split('=', 1) for x in f.get('RRULE', ('', ''))[1].split(';') if '=' in x)
+        name = re.sub(r'\\(.)', r'\1', f.get('SUMMARY', ('', 'Something'))[1])[:80]
+        for day in days:
+            hit = st.date() <= day <= (end - datetime.timedelta(seconds=1) if end > st else st).date()
+            if r and not hit and day > st.date() and day not in ex:
+                n, gap, every = r.get('FREQ'), (day - st.date()).days, int(r.get('INTERVAL', 1) or 1)
+                by = re.findall(r'MO|TU|WE|TH|FR|SA|SU', r.get('BYDAY', '')) or ['MO TU WE TH FR SA SU'.split()[st.weekday()]]
+                wd = 'MO TU WE TH FR SA SU'.split()[day.weekday()]; months = (day.year - st.year) * 12 + day.month - st.month
+                if n == 'DAILY': hit, k = gap % every == 0, gap // every
+                elif n == 'WEEKLY': w = (day - st.date() + datetime.timedelta(days=st.weekday())).days // 7; hit, k = w % every == 0 and wd in by, w // every * len(by)
+                elif n == 'MONTHLY' and 'BYDAY' not in r: hit, k = months % every == 0 and day.day == st.day, months // every
+                elif n == 'YEARLY': hit, k = (day.year - st.year) % every == 0 and (day.month, day.day) == (st.month, st.day), (day.year - st.year) // every
+                else: k = 0
+                if hit and r.get('UNTIL') and day > when('', r['UNTIL'])[0].date(): hit = False
+                if hit and r.get('COUNT') and k >= int(r['COUNT']): hit = False
+            elif day in ex: hit = False
+            if hit: out.append((day, not allday, st.time(), name + ('' if allday else ' at ' + st.strftime('%I:%M %p').lstrip('0').replace(':00', '').lower())))
+    return sorted(out)
+def calendar(t=''):
+    u = need('calendar', 'your calendar link')
+    try:
+        with urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': 'pc-remote/1.0'}), timeout=15) as x: text = x.read(8_000_000).decode('utf8', 'replace')
+    except (OSError, ValueError): raise ValueError('I could not read your calendar link.')
+    if 'BEGIN:VCALENDAR' not in text: raise ValueError('That link is not a calendar feed.')
+    now = datetime.date.today(); two = [now, now + datetime.timedelta(days=1)]
+    ev = events(text, two); say = []
+    for d, n in zip(two, ('Today', 'Tomorrow')):
+        if (' tomorrow ' in t and not re.search(r' (today|tonight) ', t) and n == 'Today') or (re.search(r' (today|tonight) ', t) and ' tomorrow ' not in t and n == 'Tomorrow'): continue
+        e = [x[3] for x in ev if x[0] == d]; say.append(f'{n}: ' + (', '.join(e[:10]) if e else 'nothing on') + '.')
+    return ' '.join(say)
+
+def bambu_now():
+    """Read a Bambu printer over your home network. It only listens, and never starts or stops a print."""
+    ip, code, sn = need('bambu_ip', 'your printer'), need('bambu_code', 'your printer'), need('bambu_serial', 'your printer').upper()
+    c = ssl.create_default_context(); c.check_hostname = False; c.verify_mode = ssl.CERT_NONE  # the printer signs its own certificate
+    st = lambda x: struct.pack('>H', len(x.encode())) + x.encode()
+    def pk(t, d):
+        n, o = len(d), b''
+        while True:
+            b = n % 128; n //= 128; o += bytes([b | (128 if n else 0)])
+            if not n: return bytes([t]) + o + d
+    with socket.create_connection((ip, int(os.environ.get('T_BAMBU', 8883))), timeout=6) as raw, c.wrap_socket(raw, server_hostname=sn) as k:
+        f = k.makefile('rb')
+        def rd():
+            h = f.read(1); n = i = 0
+            if not h: raise OSError('closed')
+            while True:
+                b = f.read(1)[0]; n |= (b & 127) << i; i += 7
+                if b < 128: return h[0], f.read(min(n, 2_000_000))
+        k.sendall(pk(0x10, st('MQTT') + b'\x04\xc2\x00\x3c' + st('pcremote' + secrets.token_hex(4)) + st('bblp') + st(code)))
+        t, d = rd()
+        if t != 0x20 or d[1]: raise ValueError('The printer refused that access code.')
+        k.sendall(pk(0x82, b'\0\1' + st(f'device/{sn}/report') + b'\0')); k.sendall(pk(0x30, st(f'device/{sn}/request') + json.dumps({'pushing': {'sequence_id': '0', 'command': 'pushall'}}).encode()))
+        end = time.time() + 7
+        while time.time() < end:
+            t, d = rd()
+            if t >> 4 == 3:
+                j = json.loads(d[2 + struct.unpack('>H', d[:2])[0]:]).get('print') or {}
+                if 'gcode_state' in j: return j
+    raise OSError('no status')
+def printer():
+    try: j = bambu_now()
+    except (OSError, IndexError): raise ValueError('I could not reach your printer. Check it is on, and its details under Connections.')
+    n = str(j.get('subtask_name') or 'Your print')[:60]; s1 = j['gcode_state']; m = int(j.get('mc_remaining_time') or 0)
+    if s1 in ('RUNNING', 'PREPARE', 'SLICING'): return f'{n} is {j.get("mc_percent", 0)}% done, with about {f"{m // 60} h {m % 60} min" if m >= 60 else f"{m} minutes"} left.'
+    return {'FINISH': f'{n} is finished.', 'PAUSE': f'{n} is paused.', 'FAILED': f'{n} failed.'}.get(s1, 'Your printer is not printing anything.')
+
+INFO = {'weather': weather, 'roblox_game_players': roblox, 'minecraft_server_status': minecraft, 'steam_friends': steam, 'calendar': calendar, 'printer': printer}
+def about(t):
+    """Plain questions about your connections, answered without the AI."""
+    if re.search(r' (weather|umbrella|jacket|jumper|forecast|rain|raining|how (hot|cold)) ', t): return 'weather'
+    if re.search(r' (minecraft|server) ', t) and re.search(r' (who|whos|anyone|online|players|up|down|status) ', t) and re.search(r' minecraft ', t): return 'minecraft_server_status'
+    if re.search(r' steam ', t) and re.search(r' (who|whos|friends|online|anyone) ', t): return 'steam_friends'
+    if re.search(r' (print|printer|bambu) ', t) and re.search(r' (how|long|left|done|finished|status|going|whats) ', t): return 'printer'
+    if re.search(r' (my|the) (roblox )?game ', t) and re.search(r' (how many|players|playing|visits|people) ', t): return 'roblox_game_players'
+    if re.search(r' (whats on|what is on|calendar|do i have anything|am i doing) ', t) and re.search(r' (today|tonight|tomorrow|calendar) ', t): return 'calendar'
+def tell(k, t=''): return {'say': calendar(t) if k == 'calendar' else INFO[k](), 'plain': True}
+
+def watch_links():
+    """Alerts for the things you connected."""
+    was = {'mc': None, 'miss': 0, 'print': None, 'avg': None, 'told': 0}
+    while True:
+        time.sleep(60)
+        if not cfg.get('alerts'): continue
+        if link('minecraft'):
+            try: mc_now(); up = True
+            except (OSError, ValueError, KeyError): up = False
+            was['miss'] = 0 if up else was['miss'] + 1
+            if up: was['mc'] = True
+            elif was['mc'] and was['miss'] >= 3: was['mc'] = False; notify('Your Minecraft server is down.')
+        if link('bambu_ip'):
+            try: s1 = bambu_now()['gcode_state']
+            except (OSError, ValueError, KeyError, IndexError): s1 = was['print']
+            if was['print'] in ('RUNNING', 'PAUSE') and s1 in ('FINISH', 'FAILED'): notify('Your 3D print is finished.' if s1 == 'FINISH' else 'Your 3D print failed.')
+            was['print'] = s1
+        if link('roblox') and int(time.time() / 60) % 5 == 0:
+            try:
+                n = int(roblox_now().get('playing') or 0)
+                if was['avg'] is not None and n >= 10 and n > 2 * was['avg'] and time.time() - was['told'] > 3 * 3600: was['told'] = time.time(); notify(f'Your Roblox game is busy: {n} people playing.')
+                was['avg'] = n if was['avg'] is None else was['avg'] * 0.95 + n * 0.05
+            except (ValueError, KeyError, TypeError): pass
 
 def phrases(): return cfg.setdefault('phrases', [])
 def norm(x): return ' '.join(words(x))
@@ -638,7 +849,7 @@ def learned(text):
     for p in sorted(phrases(), key=lambda p: -len(p['say'])):
         if f' {p["say"]} ' in t and not leftover(t.replace(f' {p["say"]} ', ' ')): return p['do']
 VERBS = 'open|play|watch|turn|set|start|launch|join|lock|mute|pause|shut|restart|google|search|put|go|close|make|get'
-HELP = ('Try: open an app, play a song, play a YouTuber on YouTube, watch a movie, pause, next song, volume 40, google something, shut down in 30 minutes, or done for the night. '
+HELP = ('Try: open an app, play a song, play a YouTuber on YouTube, watch a movie, pause, next song, volume 40, google something, shut down in 30 minutes, or done for the night. Or ask a question, like how many people are playing my game. '
         'You can teach me too: when I say game time, open Siege.')
 
 def tick():
@@ -656,6 +867,7 @@ def which(text):
     t = ' ' + ' '.join(words(text)) + ' '
     for d in sorted(devs, key=lambda d: -len(d.name)):
         core = ' '.join(w for w in words(d.name) if w not in ('pc', 'computer', 'the', 'my', 'laptop'))
+        if d is HERE and ' minecraft ' in t: continue  # "my minecraft server" is the game, not this PC
         m = core and re.search(rf' (?:(?:on|to|for) )?(?:my |the )?{core}(?: (?:pc|computer|laptop))? ', t)
         if m: ctx.dev = d; return (t[:m.start()] + ' pc ' + t[m.end():]).strip()
     return text
@@ -673,7 +885,9 @@ def ask(text, taught=False):
     if ' server ' in t and ' minecraft ' not in t and not find(text)[0] and re.search(r' (restart|reboot|shut ?down|turn|off) ', t):
         if re.search(r' (restart|reboot) ', t): return {'say': 'Restart the server PC?', 'confirm': 'server'}
         return {'say': 'I can only restart the server PC, because everything else runs through it.'}
+    if (k := about(t)) and not re.search(r' (open|play|watch|google|search|remind) ', t): return tell(k, t)
     text = which(text); r = ask_pc(text)
+    if r.pop('plain', None): return r
     return {**r, 'say': f'{D().name}: ' + r['say'] if (len(devs) > 2 or D() is HERE) and D().name not in r['say'] else r['say']}
 
 def quick(t):
@@ -835,7 +1049,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if p != '/api/status': return self.out(404, {'error': 'Not found'})
         if not self.pick(): return
         d = D().seen['data'] or {}
-        self.out(200, {'name': D().name, 'device': D().c['id'], 'devices': [{'id': d.c['id'], 'name': d.name, 'online': d.seen['data'] is not None} for d in devs], 'paused': d.get('paused'), 'screen': d.get('screen', False), 'timer': max(0, int(D().timer - time.time())) if D().timer else 0, 'phrases': phrases(), 'about': cfg.get('about', ''), 'online': bool(d), 'version': VERSION, 'main_version': d.get('version'), 'updateFailed': number('update-failed') or d.get('updateFailed', 0), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': D().c.get('apps', []), 'groups': D().c.get('groups', []),
+        self.out(200, {'name': D().name, 'device': D().c['id'], 'devices': [{'id': d.c['id'], 'name': d.name, 'online': d.seen['data'] is not None} for d in devs], 'paused': d.get('paused'), 'screen': d.get('screen', False), 'timer': max(0, int(D().timer - time.time())) if D().timer else 0, 'links': {k: bool(link(k)) for k in LINKS}, 'phrases': phrases(), 'about': cfg.get('about', ''), 'online': bool(d), 'version': VERSION, 'main_version': d.get('version'), 'updateFailed': number('update-failed') or d.get('updateFailed', 0), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': D().c.get('apps', []), 'groups': D().c.get('groups', []),
                        'job': dict(D().job), 'server': stats(), 'settings': {'ip': D().c['main_ip'], 'mac': D().c.get('main_mac', ''), 'nicknames': D().c.get('nicknames', {}), 'alerts': bool(cfg.get('alerts')), 'auto': bool(cfg.get('auto_update')), 'yt': bool(cfg.get('yt_key')), 'topic': cfg['ntfy'], 'ai': ', then '.join(dict.fromkeys(p['name'] for p in providers()))}})
     def do_POST(self):
         if not self.ok() or not self.pick(): return
@@ -871,6 +1085,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 else:
                     if a == 'cancel': D().timer = 0
                     r = helper('action', {'action': a})
+            elif p == '/api/connect': r = connect(b)
             elif p == '/api/teach':
                 if b.get('forget'):
                     with lock: cfg['phrases'] = [x for x in phrases() if x['say'] != b['forget']]; save()
@@ -905,6 +1120,7 @@ if __name__ == '__main__' and '--desktop' in sys.argv: desktop()
 elif __name__ == '__main__':
     save()
     for d in devs: threading.Thread(target=poll, args=(d,), daemon=True).start()
+    threading.Thread(target=watch_links, daemon=True).start()
     threading.Thread(target=tick, daemon=True).start()
     threading.Thread(target=watch_server, daemon=True).start()
     http.server.ThreadingHTTPServer(('0.0.0.0', int(os.environ.get('PCREMOTE_PORT', 8770))), H).serve_forever()
