@@ -80,5 +80,6 @@ try {
   Check 'bad link refused' ((Code 'play' @{ url='https://evil.example/' }) -eq 400)
   $log = Get-Content "$d\log.txt" -Raw; Check 'no errors in the log' ($log -notmatch 'loop error|not available|stopped|icon:|open list:|window list')
   Write-Host "---- log`n$log"
+} catch { $script:bad++; Write-Host "STOPPED at line $($_.InvocationInfo.ScriptLineNumber): $_"; Get-Content "$d\log.txt" -Tail 15 | Write-Host
 } finally { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
 if ($script:bad) { exit 1 }

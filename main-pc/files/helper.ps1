@@ -143,7 +143,7 @@ namespace PCR {
   }
 }
 '@
-$Wnd = @'
+$WndCode = @'
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
 namespace PCR {
   // Lists the app windows you would see on the taskbar, and asks one to close.
@@ -178,13 +178,13 @@ namespace PCR {
   }
 }
 '@
-$script:Wnd = $false; $script:Eye = $false; $script:Watched = (Get-Date).AddDays(-1); $ScreenFile = Join-Path $Dir 'screen-allowed.txt'
+$script:HasWnd = $false; $script:Eye = $false; $script:Watched = (Get-Date).AddDays(-1); $ScreenFile = Join-Path $Dir 'screen-allowed.txt'
 $script:TestVol = 40; $script:Paused = $false; $script:Tray = $null
 if (-not $Test) {
   Add-Type -AssemblyName System.Windows.Forms
   Add-Type -TypeDefinition $Win
   try { Add-Type -TypeDefinition $Scr -ReferencedAssemblies System.Drawing; [void][PCR.Eye]::SetProcessDPIAware(); $script:Eye = $true } catch { Log "screen view not available: $_" }
-  try { Add-Type -TypeDefinition $Wnd; $script:Wnd = $true } catch { Log "window list not available: $_" }
+  try { Add-Type -TypeDefinition $WndCode; $script:HasWnd = $true } catch { Log "window list not available: $_" }
   Add-Type -Namespace PCR -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
 [DllImport("user32.dll")] public static extern bool LockWorkStation();
@@ -316,7 +316,7 @@ function Watch-Downloads {
 }
 # ---- What's open: list the open apps, and close one at a time.
 # Some apps are several programs, and some hide near the clock instead of closing.
-$Tray = @(
+$TrayApps = @(
   @{ Id='discord'; Name='Discord'; Procs=@('Discord') }
   @{ Id='steam'; Name='Steam'; Procs=@('steam','steamwebhelper') }
   @{ Id='ubisoft'; Name='Ubisoft Connect'; Procs=@('upc','UplayWebCore','UbisoftConnect') }
@@ -331,12 +331,12 @@ function Get-Running {
     if (Test-Path $f) { foreach ($l in @(Get-Content $f)) { $i, $n, $h = $l -split '\|'; if ($n) { $out[$i] = @{ id=$i; name=$n; hidden=($h -eq '1'); wins=@(); procs=@() } } } }
     return $out
   }
-  if (-not $script:Wnd) { throw 'no window list' }
+  if (-not $script:HasWnd) { throw 'no window list' }
   $all = @{}; foreach ($x in @(Get-Process)) { $all[[int]$x.Id] = $x }
   foreach ($w in [PCR.Wnd]::All()) {
     $x = $all[[int]$w.Pid]; if (-not $x -or $w.Pid -eq $PID -or $NotApps -contains $x.ProcessName) { continue }
     $pn = $x.ProcessName; $id = $pn.ToLower(); $name = ''; $procs = @($pn)
-    $t = $Tray | Where-Object { $_.Procs -contains $pn } | Select-Object -First 1
+    $t = $TrayApps | Where-Object { $_.Procs -contains $pn } | Select-Object -First 1
     if ($t) { $id = $t.Id; $name = $t.Name; $procs = $t.Procs }
     elseif ($pn -eq 'explorer') { if ($w.Cls -ne 'CabinetWClass') { continue }; $name = 'File Explorer'; $procs = @() }
     elseif ($pn -eq 'ApplicationFrameHost') { $name = $w.Title; $id = 'store:' + $w.Title.ToLower(); $procs = @() }
@@ -347,7 +347,7 @@ function Get-Running {
     $out[$id].wins += $w.H; $out[$id].pids += [int]$w.Pid
   }
   $names = @($all.Values | ForEach-Object { $_.ProcessName })
-  foreach ($t in $Tray) { if (-not $out.Contains($t.Id) -and $names -contains $t.Procs[0]) { $out[$t.Id] = @{ id=$t.Id; name=$t.Name; hidden=$true; wins=@(); procs=$t.Procs; pids=@() } } }
+  foreach ($t in $TrayApps) { if (-not $out.Contains($t.Id) -and $names -contains $t.Procs[0]) { $out[$t.Id] = @{ id=$t.Id; name=$t.Name; hidden=$true; wins=@(); procs=$t.Procs; pids=@() } } }
   $out
 }
 function Close-App([string]$id, [bool]$force) {
@@ -457,7 +457,7 @@ function Get-EpicLoading {
 }
 function Get-UbisoftLoading {
   if ($Test) { if (Test-Path (Join-Path $Dir 'fake-ubisoft.txt')) { @{ id='ubisoft'; name='Ubisoft download'; from='Ubisoft'; paused=$false } }; return }
-  if (-not $script:Wnd) { return }
+  if (-not $script:HasWnd) { return }
   $x = @(Get-Process -Name 'upc' -ErrorAction SilentlyContinue)[0]; $u = $script:Ubi; $b = [long]-1
   if ($x) { try { $b = [PCR.Wnd]::Written($x.Handle) } catch {} }
   $s = ((Get-Date) - $u.T).TotalSeconds
