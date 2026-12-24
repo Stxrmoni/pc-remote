@@ -1,23 +1,25 @@
 {
- "version": 10,
+ "version": 11,
  "notes": [
-  "Themes: Forest, Midnight, Grape, Ember, Christmas, Black, Light, or match your phone. Pick one in the More tab"
+  "What's open: see your apps and close just one, or say 'close Discord'",
+  "Send to PC: links, text, photos and files from your phone",
+  "See game and browser downloads, and shut down when they finish"
  ],
  "main": {
-  "helper.ps1": "0f845ca99ded29c60584b80931345e5ba8ac7710782203e7c7537db8489848f7",
-  "page.html": "eb003c1e34313f0c72c0b415cb3764e5acac42900a2c2cb506fcc8282a8a0d15",
+  "helper.ps1": "5f8149b5f9c7d210dae7eda3abc952527cdf77929bd5bf9e1a59bb3fa8a0bcfd",
+  "page.html": "85347f9ff9c987d964a5856c296fd4b256ff053f1a8e3c84596f500ba8eabb74",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
   "addapps.ps1": "d6d91cd94aa2bb9256e0ffa1b14519060c1f9eaff6682bdd268f6301f237f752",
   "games.ps1": "61d87b139208c30e5a9e95efb8aa35a481f5567d5415657a55d6da734b386913",
   "pair.ps1": "25413361a1001a32329f6327479c892bfba25b0582a0febb13f7d7a1056159a1",
   "pair-template.html": "7edcb06b94adc53ae34e459d44dd12a54bb155969880e65e3a2b66167ee0bea4",
   "pin.ps1": "23c6f15874737ece7b8ae9dee3c45062ff6197764e2f2bb472b30a549150951c",
-  "version.txt": "917df3320d778ddbaa5c5c7742bc4046bf803c36ed2b050f30844ed206783469"
+  "version.txt": "25d4f2a86deb5e2574bb3210b67bb24fcc4afb19f93a7b65a057daa874a9d18e"
  },
  "server": {
-  "server.py": "d0024aac0bc8c7f0a05c71bebc2f42e081c967f019968e1c73142a08569fd4fc",
-  "page.html": "eb003c1e34313f0c72c0b415cb3764e5acac42900a2c2cb506fcc8282a8a0d15",
+  "server.py": "874ad36c602b1bece90eb983e100f1e16ca5d7f01cf90ca48e50ac64e65a67ed",
+  "page.html": "85347f9ff9c987d964a5856c296fd4b256ff053f1a8e3c84596f500ba8eabb74",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
-  "version.txt": "917df3320d778ddbaa5c5c7742bc4046bf803c36ed2b050f30844ed206783469"
+  "version.txt": "25d4f2a86deb5e2574bb3210b67bb24fcc4afb19f93a7b65a057daa874a9d18e"
  }
 }

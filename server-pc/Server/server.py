@@ -24,7 +24,7 @@ OWN = ('main_name', 'main_ip', 'main_mac', 'main_key', 'port', 'apps', 'groups',
 class Dev:
     """One PC. Requests and background threads say which PC they mean by setting ctx.dev."""
     def __init__(self, c):
-        self.c, self.gone, self.token = c, False, ''
+        self.c, self.gone, self.token, self.after, self.quiet = c, False, '', False, 0
         if 0 < c.get('timer', 0) < time.time() - 120: c['timer'] = 0  # too old to act on after being off
         self.job, self.seen, self.tried = {'id': 0, 'text': '', 'busy': False}, {'at': 0, 'data': None}, {'at': 0}
     @property
@@ -332,6 +332,33 @@ def screen(b):
         raise Refused(m or 'Could not see that screen.') from e
     except OSError as e: raise Offline(f'{D().name} is off or not reachable.') from e
 
+def newer(path, body, timeout=8):
+    """For things only a recent helper can do."""
+    try: return helper(path, body, timeout)
+    except Refused as e:
+        if str(e) == 'Not found': raise Refused(f'Update PC Remote on {D().name} first.') from e
+        raise
+def can_look():
+    """What is open on someone else's PC is only shown if they allowed screen viewing on that PC."""
+    if D() is HERE: raise Refused('That only works on Windows PCs for now.')
+    if D() is not devs[0] and online() and not (D().seen['data'] or {}).get('screen'): raise Refused(f'{D().name} has not allowed this. Screen viewing has to be turned on at that PC first.')
+def open_list(): can_look(); return newer('open', {})['open']
+def close_id(i, force=False): can_look(); return newer('close', {'id': str(i)[:100], 'force': force is True})
+
+def put(h, data):
+    """Pass one piece of a file on to a PC. Nothing is kept here."""
+    if D() is HERE: raise Refused('Sending things only works to Windows PCs for now.')
+    i, n, at, total = (h.get(k, '') for k in ('X-Id', 'X-Name', 'X-At', 'X-Total'))
+    if not re.fullmatch(r'[0-9a-f]{16}', i) or not re.fullmatch(r"[\w.%~!*'()-]{1,1500}", n, re.A) or not re.fullmatch(r'\d{1,12}', at, re.A) or not re.fullmatch(r'\d{1,12}', total, re.A): raise ValueError('Bad request')
+    r = urllib.request.Request(f'http://{D().c["main_ip"]}:{D().c.get("port", 8765)}/api/put', data, {'X-Key': D().c['main_key'], 'X-Id': i, 'X-Name': n, 'X-At': at, 'X-Total': total, 'Content-Type': 'application/octet-stream'})
+    try:
+        with urllib.request.urlopen(r, timeout=20) as x: return json.load(x)
+    except urllib.error.HTTPError as e:
+        try: m = json.load(e).get('error')
+        except (ValueError, OSError, AttributeError): m = None
+        raise Refused(f'Update PC Remote on {D().name} first.' if e.code in (404, 413) else m or 'Could not send that file.') from e
+    except (OSError, ValueError) as e: raise Offline(f'{D().name} is off or not reachable.') from e
+
 icons = {}
 def icon(b):
     """An app's own picture, kept in memory so it still shows while that PC is off."""
@@ -350,6 +377,23 @@ def notify(text, title='PC Remote'):
             urllib.request.urlopen(urllib.request.Request(u, text.encode(), {'Title': title}), timeout=10).close()
         except OSError: pass
     threading.Thread(target=go, daemon=True).start()
+
+def loading(): return [x for x in (D().seen['data'] or {}).get('loading') or [] if isinstance(x, dict)] if D() is devs[0] else []
+def arm(on=True):
+    if on and D() is not devs[0]: raise ValueError('That only works on your own PC.')
+    if on and not online(): raise ValueError(f'{D().name} is off.')
+    if on and not loading(): raise ValueError(f'I can\'t see a download running on {D().name} right now.')
+    D().after, D().quiet = on, 0
+def after_downloads(d, away):
+    """Shut down once every download has been gone for a minute, with two minutes to cancel."""
+    dev = D()
+    if not dev.after: return
+    if away > 90: dev.after = False; return  # it was turned off or slept, so start again
+    if d.get('loading'): dev.quiet = 0; return
+    dev.quiet = dev.quiet or time.time()
+    if time.time() - dev.quiet < (3 if TEST else 60): return
+    dev.after = False; dev.timer = time.time() + 120
+    notify('Your downloads are done. Your PC will shut down in 2 minutes. Open PC Remote to cancel.')
 
 def watch(old, d, away):
     if D() is not devs[0]: return  # activity alerts are only for your own PC, not other people's
@@ -389,7 +433,7 @@ def poll(dev):
     while not dev.gone:
         try:
             d = helper('status', timeout=2)
-            watch(prev, d, time.time() - last); last, prev = time.time(), d
+            watch(prev, d, time.time() - last); after_downloads(d, time.time() - last); last, prev = time.time(), d
             with lock:
                 D().seen.update(at=time.time(), data=d)
                 if [d['apps'], d['groups']] != [D().c.get('apps'), D().c.get('groups')]:
@@ -874,7 +918,7 @@ def learned(text):
     for p in sorted(phrases(), key=lambda p: -len(p['say'])):
         if f' {p["say"]} ' in t and not leftover(t.replace(f' {p["say"]} ', ' ')): return p['do']
 VERBS = 'open|play|watch|turn|set|start|launch|join|lock|mute|pause|shut|restart|google|search|put|go|close|make|get'
-HELP = ('Try: open an app, play a song, play a YouTuber on YouTube, watch a movie, pause, next song, volume 40, google something, shut down in 30 minutes, or done for the night. Or ask a question, like how many people are playing my game. '
+HELP = ('Try: open an app, close an app, play a song, play a YouTuber on YouTube, watch a movie, pause, next song, volume 40, google something, shut down in 30 minutes, or done for the night. Or ask a question, like how many people are playing my game. '
         'You can teach me too: when I say game time, open Siege.')
 
 def tick():
@@ -916,6 +960,42 @@ def ask(text, taught=False):
     if r.pop('plain', None): return r
     return {**r, 'say': f'{D().name}: ' + r['say'] if (len(devs) > 2 or D() is HERE) and D().name not in r['say'] else r['say']}
 
+def matching(what, apps):
+    """Which open apps someone means by "discord", "siege" or a nickname."""
+    skip = {'the', 'my', 'app', 'game', 'window', 'please', 'pc', 'now', 'on', 'for', 'me', 'a', 'and', 'all', 'of'}
+    w = [x for x in words(what) if x not in skip]; full = ' '.join(w)
+    if not w: return []
+    hit = [a for a in apps if ' '.join(words(a['name'])) == full] or [a for a in apps if set(w) <= set(words(a['name'])) or (len(full) > 3 and ''.join(w) in ''.join(words(a['name'])))]
+    if hit: return hit
+    for n in names(find(what)[0]):  # the approved list may use a longer name, like Tom Clancy's Rainbow Six Siege
+        k = set(words(n))
+        hit += [a for a in apps if a not in hit and (o := set(words(a['name'])) - FILLER) and (o <= k or k <= o)]
+    return hit
+def shut(what):
+    """Close apps by name, then check that they really went."""
+    apps, closed, still, back, missing = open_list(), [], [], [], []
+    todo = matching(what, apps); parts = [what] if todo else [x for x in re.split(r' and |, ', what) if x.strip()]
+    for x in parts:
+        got = matching(x, apps)
+        if not got: missing.append(' '.join(w for w in x.split() if w not in ('the', 'my', 'please')))
+        todo += [a for a in got if a not in todo]
+    for a in todo:
+        if not a['hidden']: close_id(a['id'])
+    left = {}
+    for _ in range(6 if todo else 0):
+        time.sleep(0.5); left = {a['id']: a for a in open_list()}
+        if not any(a['id'] in left and not left[a['id']]['hidden'] for a in todo): break
+    for a in todo: (closed if a['id'] not in left else back if left[a['id']]['hidden'] else still).append(a)
+    j = lambda l: ' and '.join(a['name'] for a in l); say = []
+    if closed: say.append(f'Closed {j(closed)}.')
+    if missing: say.append(f'{" and ".join(missing).capitalize()} does not look open on {D().name}.')
+    r = {}
+    if still or back:
+        if still: say.append(f'{j(still)} is still open and may be asking you to save. Force it to close? Unsaved work will be lost.')
+        if back: say.append(f'{j(back)} is still running in the background. Quit it completely?')
+        r = {'confirm': 'force:' + '|'.join(a['id'] for a in still + back), 'device': D().c['id']}
+    return {'say': ' '.join(say), **r}
+
 def quick(t):
     """Small commands that never need the AI."""
     act = lambda a, say: (helper('action', {'action': a}), {'say': say})[1]
@@ -925,8 +1005,21 @@ def quick(t):
         n = 0.5 if m[1] == 'half an' else 1 if m[1] in ('a', 'an') else int(m[1]); n += 0.5 if m[3] else 0
         mins = max(1, min(720, round(n * (60 if m[2][0] == 'h' else 1))))
         return {'say': f'Shut down {D().name} in {mins} minutes?', 'confirm': f'timer:{mins}', 'device': D().c['id']}
+    done = r'(?:when|once|after|as soon as) (?:the |my |its |it s |it |all |everything |every |this |that |they |theyre |they re )*(?:game |steam |ubisoft |epic )?(?:(?:downloads?|updates?|installs?)(?: is| are| s| has| have)?(?: all)?(?: done| finish(?:es|ed)?| complete[sd]?| over)?|(?:is |are |has )?(?:done|finish(?:es|ed)?) (?:downloading|updating|installing))'
+    if re.search(r' (don t|dont|do not|never|cancel) ', t) and re.search(' ' + done + ' ', t): arm(False); return {'say': f'OK, {D().name} will stay on after the downloads.'}
+    if re.search(' ' + done + ' ', t):
+        if re.search(r' (shut ?down|turn (?:it |the pc |my pc |pc )?off|power off|go off) ', t):
+            if not loading(): arm()
+            return {'say': f'Shut down {D().name} when the downloads finish?', 'confirm': 'afterdl', 'device': D().c['id']}
+        if re.search(r' (tell|let|alert|message|notify|ping|remind) ', t):
+            if D() is not devs[0]: return {'say': 'Download alerts only work for your own PC.'}
+            if not cfg.get('alerts'): return {'say': 'Phone alerts are off. Turn them on in Settings, and install the free ntfy app.'}
+            return {'say': 'OK, you will get an alert when it finishes.' if loading() else f'I can\'t see a download running on {D().name} yet, but you will get an alert when one finishes.'}
+        if re.search(r' (open|launch|play|start|load|join|close|lock|sleep|restart) ', t): return {'say': 'When downloads finish, I can send you an alert or shut the PC down. I did not do anything now.'}
+    if re.search(r' (what s|whats|what is|is anything|anything|are any|any|show)(?: \w+)? (download\w*|updating|installing) ', t) and D() is devs[0] and online():
+        l = loading(); return {'say': 'Downloading: ' + ', '.join(f'{x["name"]} ({x["from"]}{", paused" if x.get("paused") else ""})' for x in l) + '.' if l else 'I can\'t see any downloads running.'}
     if re.search(r' (cancel|stop) (the |my )?(shut ?down|sleep timer|timer) ', t):
-        D().timer = 0; return act('cancel', 'Cancelled.')
+        D().timer = 0; D().after = False; return act('cancel', 'Cancelled.')
     TENS = {w: str(n) for w, n in zip('ten twenty thirty forty fifty sixty seventy eighty ninety hundred zero five'.split(), (10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 0, 5))}
     if ' volume ' in t: t = ' ' + ' '.join(TENS.get(w, w) for w in t.replace(' a hundred ', ' hundred ').split()) + ' '
     if re.search(r' (?:turn|stop|switch) (?:off )?(?:the |this |my )?(?:music|song|video|audio)(?: off)? $', t): return act('playpause', 'Done.')
@@ -936,8 +1029,21 @@ def quick(t):
     m = re.search(r' (?:turn|crank) (?:it|that|this|the (?:volume|music|sound)|volume) (up|down)(?: a (?:bit|little))? | (?:turn|crank) (up|down) (?:the )?(?:volume|music|sound) | volume (up|down) ', t)
     if m: up = 'up' in m.groups(); [act('volup' if up else 'voldown', '') for _ in range(2)]; return {'say': 'Volume up.' if up else 'Volume down.'}
     if re.search(r' unmute ', t): return act('mute', 'Mute toggled.')
-    m = re.search(r' (?:close|quit|exit|kill|turn off|switch off) (?!the pc|my pc|pc|it |the computer|my computer|computer)(.+) $', t)
-    if m and find(m[1])[0]: return {'say': 'I can open apps but not close them one at a time. Say done for the night to close everything and shut down, or use the trackpad.'}
+    if re.search(r" (?:what|whats|what s|which|show me what|show)(?: apps| programs)?(?: is| are| s| have i got| do i have)?(?: still)? (?:open|running)(?: apps)?(?: (?:on|right now|now|at the moment).*)? $", t):
+        a = open_list(); on = [x['name'] for x in a if not x['hidden']]; bg = [x['name'] for x in a if x['hidden']]
+        return {'say': ('Open: ' + ', '.join(on) + '.' if on else 'Nothing is open.') + (' In the background: ' + ', '.join(bg) + '.' if bg else '')}
+    LEAD = r' (?:(?:please|can you|could you|hey|ok|okay|now|just|go and) )*'
+    m = re.match(LEAD + r'(close|quit|exit|kill|force close|force quit|turn off|switch off) (?!(?:it|this|that|everything|all|all my apps|the pc|my pc|pc|the computer|my computer|computer) )(.+?)(?: (?:on|for) (?:the |my )?(?:pc|computer))? $', t)
+    if m:
+        what, more = (re.split(r' (?:and then |then |and )(?=(?:open|launch|load|play|watch|join|start|turn|set|pause|mute|lock|google) )', m[2], maxsplit=1) + [''])[:2]
+        r = None
+        if m[1] not in ('turn off', 'switch off') or find(what)[0]: r = shut(what)
+        if r and more:
+            if r.get('confirm'): # do the rest too, and leave the question until last
+                n = ask_pc(more) if not re.search(r' (shut ?down|restart|reboot|power off) ', f' {more} ') else {'say': f'I have not done the rest yet: {more}.'}
+                return {**r, 'say': n['say'] + ' ' + r['say']} if not n.get('confirm') else {**r, 'say': f'I have not done the rest yet: {more}. ' + r['say']}
+            n = ask_pc(more); return {**n, 'say': r['say'] + ' ' + n['say']}
+        if r: return r
     if re.fullmatch(r' (please )?(pause|resume|unpause|keep playing|play|stop|pause (it|the (music|video|song))|stop (it|the (music|video|song))|play again)( please)? ', t): return act('playpause', 'Done.')
     if re.search(r' (skip|next (song|track|video|one)|skip (this|it)( song)?) $', t): return act('next', 'Skipped.')
     if re.search(r' (previous|last) (song|track|one) $| go back a song $', t): return act('prev', 'Going back.')
@@ -1120,7 +1226,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if p != '/api/status': return self.out(404, {'error': 'Not found'})
         if not self.pick(): return
         d = D().seen['data'] or {}
-        self.out(200, {'name': D().name, 'device': D().c['id'], 'devices': [{'id': d.c['id'], 'name': d.name, 'online': d.seen['data'] is not None} for d in devs], 'paused': d.get('paused'), 'screen': d.get('screen', False), 'timer': max(0, int(D().timer - time.time())) if D().timer else 0, 'links': {k: bool(link(k)) for k in LINKS}, 'phrases': phrases(), 'about': cfg.get('about', ''), 'online': bool(d), 'version': VERSION, 'main_version': d.get('version'), 'updateFailed': number('update-failed') or d.get('updateFailed', 0), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': D().c.get('apps', []), 'groups': D().c.get('groups', []),
+        self.out(200, {'name': D().name, 'device': D().c['id'], 'devices': [{'id': d.c['id'], 'name': d.name, 'online': d.seen['data'] is not None} for d in devs], 'paused': d.get('paused'), 'screen': d.get('screen', False), 'timer': max(0, int(D().timer - time.time())) if D().timer else 0, 'links': {k: bool(link(k)) for k in LINKS}, 'phrases': phrases(), 'about': cfg.get('about', ''), 'online': bool(d), 'version': VERSION, 'main_version': d.get('version'), 'loading': loading() if D() is devs[0] and 'loading' in d else None, 'after': D().after, 'updateFailed': number('update-failed') or d.get('updateFailed', 0), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': D().c.get('apps', []), 'groups': D().c.get('groups', []),
                        'job': dict(D().job), 'server': stats(), 'settings': {'ip': D().c['main_ip'], 'mac': D().c.get('main_mac', ''), 'nicknames': D().c.get('nicknames', {}), 'alerts': bool(cfg.get('alerts')), 'auto': bool(cfg.get('auto_update')), 'yt': bool(cfg.get('yt_key')), 'topic': cfg['ntfy'], 'ai': ', then '.join(dict.fromkeys(p['name'] for p in providers()))}})
     def do_POST(self):
         if not self.ok() or not self.pick(): return
@@ -1133,6 +1239,9 @@ class H(http.server.BaseHTTPRequestHandler):
                 try: r = ask(heard)
                 except (Offline, Refused, ValueError) as e: r = {'say': str(e)}
                 return self.out(200, {**r, 'heard': heard})
+            if self.path == '/api/put':
+                if not 0 <= n <= 2_200_000: return self.out(413, {'error': 'Bad size'})
+                return self.out(200, put(self.headers, self.rfile.read(n)))
             if not 0 < n <= 65536: return self.out(413, {'error': 'Bad size'})
             b = json.loads(self.rfile.read(n))
             if not isinstance(b, dict): raise ValueError('Bad request')
@@ -1153,10 +1262,21 @@ class H(http.server.BaseHTTPRequestHandler):
                 a = str(b.get('action')); m = re.fullmatch(r'timer:(\d{1,3})', a)
                 if m and D() is HERE: raise ValueError('That does not work on the server PC.')
                 if m: D().timer = time.time() + 60 * max(1, min(720, int(m[1]))); r = {'ok': True}
+                elif a in ('afterdl', 'noafterdl'): arm(a == 'afterdl'); r = {'ok': True}
+                elif a.startswith('force:'):
+                    for i in a[6:].split('|')[:10]: close_id(i, True)
+                    r = {'ok': True}
                 else:
-                    if a == 'cancel': D().timer = 0
+                    if a == 'cancel': D().timer = 0; D().after = False
                     r = helper('action', {'action': a})
             elif p == '/api/icon': r = icon(b)
+            elif p == '/api/open': r = {'open': open_list()}
+            elif p == '/api/close': r = close_id(b.get('id', ''), b.get('force'))
+            elif p == '/api/send':
+                if D() is HERE: raise ValueError('Sending things only works to Windows PCs for now.')
+                r = newer('send', {'text': str(b.get('text') or '')[:20001], 'copy': b.get('copy') is True})
+                if D() is not devs[0]: r['say'] = r['say'].replace('your PC', D().name)
+            elif p == '/api/showfiles': r = newer('showfiles', {})
             elif p == '/api/connect': r = connect(b)
             elif p == '/api/teach':
                 if b.get('forget'):

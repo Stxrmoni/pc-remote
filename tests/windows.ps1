@@ -7,6 +7,7 @@ $app = Get-StartApps | Where-Object { $_.AppID -match 'Explorer|Notepad|Edge|Set
 [IO.File]::WriteAllText("$d\apps.json", (ConvertTo-Json @{ apps=@(@{ id='n'; name='Site'; type='web'; target='https://example.com' }, @{ id='e'; name=$app.Name; type='app'; target=$app.AppID }) } -Depth 4))
 $salt = [byte[]](1..16); $k = New-Object Security.Cryptography.Rfc2898DeriveBytes '2468', $salt, 60000
 [IO.File]::WriteAllText("$d\pin.txt", [Convert]::ToBase64String($salt) + ':' + [Convert]::ToBase64String($k.GetBytes(32)))
+[void](New-Item -Force 'HKCU:\Software\Valve\Steam'); Set-ItemProperty 'HKCU:\Software\Valve\Steam' SteamPath "$env:TEMP\steam"
 $p = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$d\helper.ps1`""
 $script:bad = 0
 function Check($name, $ok, $info = '') { Write-Host ("{0}  {1}  {2}" -f $(if ($ok) { 'PASS' } else { $script:bad++; 'FAIL' }), $name, $info) }
@@ -44,16 +45,40 @@ try {
   if ($png) { $im = [Drawing.Bitmap][Drawing.Image]::FromStream((New-Object IO.MemoryStream (,[Convert]::FromBase64String($png)))); $ok = $im.Width -ge 32; $sz = "$($im.Width)x$($im.Height), corner alpha $($im.GetPixel(0,0).A)"; [IO.File]::WriteAllBytes("$env:GITHUB_WORKSPACE\icon-test.png", [Convert]::FromBase64String($png)) }
   Check 'app icon' $ok "$($app.Name) $sz"
   Check 'no icon for a website' (-not ((Api 'icon' @{ id='n' }).Content | ConvertFrom-Json).png)
+  # What's open and closing one app
+  $np = Start-Process notepad.exe -PassThru; Start-Sleep 3
+  function Open-Now { @((Api 'open' @{}).Content | ConvertFrom-Json | ForEach-Object { $_.open }) }
+  $o = Open-Now; Write-Host "open: $(($o | ForEach-Object { $_.name }) -join ', ')"; $n = $o | Where-Object { $_.name -match 'Notepad' } | Select-Object -First 1
+  Check 'lists open apps' ([bool]$n) $n.id
+  if ($n) { [void](Api 'close' @{ id=$n.id }); Start-Sleep 2; Check 'closes one app' (-not (Open-Now | Where-Object { $_.id -eq $n.id })) }
+  $np = Start-Process notepad.exe -PassThru; Start-Sleep 2; [void](New-Object -ComObject WScript.Shell).AppActivate($np.Id); Start-Sleep 1; [void](Api 'input' @{ token=$t; ev=@(@{ t='w'; w='unsaved' }) }); Start-Sleep 1
+  $n = Open-Now | Where-Object { $_.name -match 'Notepad' } | Select-Object -First 1
+  if ($n) { [void](Api 'close' @{ id=$n.id }); Start-Sleep 2; Write-Host "with unsaved text, still open: $([bool](Open-Now | Where-Object { $_.id -eq $n.id }))"; [void](Api 'close' @{ id=$n.id; force=$true }); Start-Sleep 1; Check 'forces an app to close' (-not (Open-Now | Where-Object { $_.id -eq $n.id })) }
+  # Send to PC
+  $r = (Api 'send' @{ text='Hello "there" & 100%'; copy=$true }).Content | ConvertFrom-Json; Check 'text goes on the clipboard' ((Get-Clipboard -Raw).Trim() -eq 'Hello "there" & 100%') $r.say
+  $r = (Api 'send' @{ text='https://example.com/?a=1&b=2' }).Content | ConvertFrom-Json; Check 'opens a link' ($r.say -match 'Opened') $r.say
+  $raw = New-Object byte[] 5000000; (New-Object Random 5).NextBytes($raw); $at = 0; $sw = [Diagnostics.Stopwatch]::StartNew()
+  while ($at -lt $raw.Length) {
+    $c = [Math]::Min(2097152, $raw.Length - $at); $piece = New-Object byte[] $c; [Array]::Copy($raw, $at, $piece, 0, $c)
+    $u = (Invoke-WebRequest 'http://127.0.0.1:8765/api/put' -Method Post -Body $piece -ContentType 'application/octet-stream' -UseBasicParsing -TimeoutSec 30 -Headers @{ 'X-Key'=$key; 'X-Id'='00112233aabbccdd'; 'X-Name'='my%20photo%3A1.jpg'; 'X-At'="$at"; 'X-Total'="$($raw.Length)" }).Content | ConvertFrom-Json; $at = $u.at }
+  $saved = Get-ChildItem (Join-Path $HOME 'Downloads\From phone') -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq $u.name }
+  $sha = [Security.Cryptography.SHA256]::Create(); Check 'saves a file exactly' ($saved -and [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($saved.FullName))) -eq [BitConverter]::ToString($sha.ComputeHash($raw))) "$($u.name), 5 MB in $([int]$sw.ElapsedMilliseconds) ms"
+  # Game downloads, using a pretend Steam folder
+  $sd = "$env:TEMP\steam"; [void](New-Item -ItemType Directory -Force "$sd\steamapps"); $acf = "$sd\steamapps\appmanifest_620.acf"; $m = '"AppState" { "appid" "620" "name" "Portal 2" "StateFlags" "FLAG" }'
+  $was = ((Api 'status').Content | ConvertFrom-Json).downloads; [IO.File]::WriteAllText($acf, $m.Replace('FLAG', '1026')); $hold = [IO.File]::Open((Join-Path $HOME 'Downloads\x.crdownload'), 'Create', 'Write', 'Read'); [IO.File]::WriteAllText((Join-Path $HOME 'Downloads\old.crdownload'), 'left over'); Start-Sleep 13
+  $l = @(((Api 'status').Content | ConvertFrom-Json).loading); Check 'sees downloads, not left-overs' ($l.Count -eq 2 -and $l[0].name -eq 'Portal 2' -and $l[1].from -eq 'Browser') (($l | ForEach-Object { $_.name }) -join ', ')
+  $hold.Close(); Remove-Item (Join-Path $HOME 'Downloads\*.crdownload'); [IO.File]::WriteAllText($acf, $m.Replace('FLAG', '4')); Start-Sleep 13
+  $s2 = (Api 'status').Content | ConvertFrom-Json; Check 'notices a finished game' (@($s2.loading).Count -eq 0 -and $s2.downloads -gt $was) "$was to $($s2.downloads)"
   # Rubbish requests must be refused without upsetting anything.
   $odd = @('{', '[]', '"x"', 'null', '{"apps":{"a":1}}', '{"apps":[null,5,{"x":1}]}', '{"level":"abc"}', '{"groups":"x"}', '{"token":[1],"ev":7}', '{"action":["shutdown"]}', '{"action":{"a":"restart"}}', '{"url":null}', '{"id":[1,2]}')
   $worst = 0
-  foreach ($q in 'launch','action','volume','groups','unlock','input','play','screen','icon','pair','updatecheck') { foreach ($o in $odd) {
+  foreach ($q in 'launch','action','volume','groups','unlock','input','play','screen','icon','pair','updatecheck','open','close','send') { foreach ($o in $odd) {
     if ($q -eq 'action' -and $o -match 'shutdown|restart') { continue }
     try { $null = Invoke-WebRequest "http://127.0.0.1:8765/api/$q" -Method Post -Headers @{ 'X-Key'=$key } -Body $o -UseBasicParsing -TimeoutSec 15 } catch { if (-not $_.Exception.Response) { $worst++; Write-Host "no answer: $q $o" } } } }
   Check 'odd requests all get an answer' ($worst -eq 0) "$worst without"
   Check 'still running afterwards' ((Code 'status') -eq 200)
   Check 'bad link refused' ((Code 'play' @{ url='https://evil.example/' }) -eq 400)
-  $log = Get-Content "$d\log.txt" -Raw; Check 'no errors in the log' ($log -notmatch 'loop error|not available|stopped|icon:')
+  $log = Get-Content "$d\log.txt" -Raw; Check 'no errors in the log' ($log -notmatch 'loop error|not available|stopped|icon:|open list:|window list')
   Write-Host "---- log`n$log"
 } finally { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
 if ($script:bad) { exit 1 }

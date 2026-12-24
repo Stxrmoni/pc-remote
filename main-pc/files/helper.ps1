@@ -143,12 +143,48 @@ namespace PCR {
   }
 }
 '@
-$script:Eye = $false; $script:Watched = (Get-Date).AddDays(-1); $ScreenFile = Join-Path $Dir 'screen-allowed.txt'
+$Wnd = @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+namespace PCR {
+  // Lists the app windows you would see on the taskbar, and asks one to close.
+  public class Win { public long H; public uint Pid; public string Title, Cls; }
+  public static class Wnd {
+    delegate bool CB(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(CB c, IntPtr l);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint c);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", SetLastError=true)] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
+    [StructLayout(LayoutKind.Sequential)] struct IO { public ulong ro, wo, oo, rb, wb, ob; }
+    [DllImport("kernel32.dll")] static extern bool GetProcessIoCounters(IntPtr p, out IO c);
+    public static List<Win> All() {
+      List<Win> r = new List<Win>();
+      EnumWindows(delegate(IntPtr h, IntPtr l) {
+        if (!IsWindowVisible(h) || GetWindow(h, 4) != IntPtr.Zero) return true;
+        int ex = GetWindowLong(h, -20); if ((ex & 0x80) != 0) return true;
+        int cl = 0; try { DwmGetWindowAttribute(h, 14, out cl, 4); } catch { } if (cl != 0) return true;
+        StringBuilder t = new StringBuilder(200); GetWindowText(h, t, 200); if (t.Length == 0) return true;
+        StringBuilder c = new StringBuilder(100); GetClassName(h, c, 100); uint pid; GetWindowThreadProcessId(h, out pid);
+        Win w = new Win(); w.H = h.ToInt64(); w.Pid = pid; w.Title = t.ToString(); w.Cls = c.ToString(); r.Add(w); return true;
+      }, IntPtr.Zero);
+      return r;
+    }
+    public static bool Close(long h) { return PostMessage(new IntPtr(h), 0x10, IntPtr.Zero, IntPtr.Zero); }
+    public static long Written(IntPtr p) { IO c; return GetProcessIoCounters(p, out c) ? (long)c.wb : -1; }
+  }
+}
+'@
+$script:Wnd = $false; $script:Eye = $false; $script:Watched = (Get-Date).AddDays(-1); $ScreenFile = Join-Path $Dir 'screen-allowed.txt'
 $script:TestVol = 40; $script:Paused = $false; $script:Tray = $null
 if (-not $Test) {
   Add-Type -AssemblyName System.Windows.Forms
   Add-Type -TypeDefinition $Win
   try { Add-Type -TypeDefinition $Scr -ReferencedAssemblies System.Drawing; [void][PCR.Eye]::SetProcessDPIAware(); $script:Eye = $true } catch { Log "screen view not available: $_" }
+  try { Add-Type -TypeDefinition $Wnd; $script:Wnd = $true } catch { Log "window list not available: $_" }
   Add-Type -Namespace PCR -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
 [DllImport("user32.dll")] public static extern bool LockWorkStation();
@@ -278,6 +314,183 @@ function Watch-Downloads {
   if ($gone.Count -and @($all | Where-Object { $_.Extension -notin '.crdownload','.part','.opdownload' -and $_.Length -gt 0 -and $_.LastWriteTime -gt (Get-Date).AddSeconds(-20) }).Count) { $script:Downloads++ }
   $script:Temps = $now
 }
+# ---- What's open: list the open apps, and close one at a time.
+# Some apps are several programs, and some hide near the clock instead of closing.
+$Tray = @(
+  @{ Id='discord'; Name='Discord'; Procs=@('Discord') }
+  @{ Id='steam'; Name='Steam'; Procs=@('steam','steamwebhelper') }
+  @{ Id='ubisoft'; Name='Ubisoft Connect'; Procs=@('upc','UplayWebCore','UbisoftConnect') }
+  @{ Id='epic'; Name='Epic Games Launcher'; Procs=@('EpicGamesLauncher','EpicWebHelper') }
+  @{ Id='spotify'; Name='Spotify'; Procs=@('Spotify') }
+)
+$NotApps = 'TextInputHost','ShellExperienceHost','SearchHost','SearchApp','StartMenuExperienceHost','LockApp','NVIDIA Overlay','NVIDIA Share'
+function Get-Running {
+  $out = [ordered]@{}
+  if ($Test) {
+    $f = Join-Path $Dir 'fake-running.txt'   # id|name|hidden
+    if (Test-Path $f) { foreach ($l in @(Get-Content $f)) { $i, $n, $h = $l -split '\|'; if ($n) { $out[$i] = @{ id=$i; name=$n; hidden=($h -eq '1'); wins=@(); procs=@() } } } }
+    return $out
+  }
+  if (-not $script:Wnd) { throw 'no window list' }
+  $all = @{}; foreach ($x in @(Get-Process)) { $all[[int]$x.Id] = $x }
+  foreach ($w in [PCR.Wnd]::All()) {
+    $x = $all[[int]$w.Pid]; if (-not $x -or $w.Pid -eq $PID -or $NotApps -contains $x.ProcessName) { continue }
+    $pn = $x.ProcessName; $id = $pn.ToLower(); $name = ''; $procs = @($pn)
+    $t = $Tray | Where-Object { $_.Procs -contains $pn } | Select-Object -First 1
+    if ($t) { $id = $t.Id; $name = $t.Name; $procs = $t.Procs }
+    elseif ($pn -eq 'explorer') { if ($w.Cls -ne 'CabinetWClass') { continue }; $name = 'File Explorer'; $procs = @() }
+    elseif ($pn -eq 'ApplicationFrameHost') { $name = $w.Title; $id = 'store:' + $w.Title.ToLower(); $procs = @() }
+    elseif ($pn -match '^javaw?$') { $name = $w.Title; $procs = @() ; $id = 'java:' + $w.Pid }
+    else { try { $name = "$($x.Description)".Trim() } catch {}; if (-not $name) { $name = $pn } }
+    if ($name.Length -gt 60) { $name = $name.Substring(0, 60) }; if ($id.Length -gt 100) { $id = $id.Substring(0, 100) }
+    if (-not $out.Contains($id)) { $out[$id] = @{ id=$id; name=$name; hidden=$false; wins=@(); procs=$procs; pids=@() } }
+    $out[$id].wins += $w.H; $out[$id].pids += [int]$w.Pid
+  }
+  $names = @($all.Values | ForEach-Object { $_.ProcessName })
+  foreach ($t in $Tray) { if (-not $out.Contains($t.Id) -and $names -contains $t.Procs[0]) { $out[$t.Id] = @{ id=$t.Id; name=$t.Name; hidden=$true; wins=@(); procs=$t.Procs; pids=@() } } }
+  $out
+}
+function Close-App([string]$id, [bool]$force) {
+  $r = Get-Running; if (-not $r.Contains($id)) { return @{ ok=$true; gone=$true } }
+  $a = $r[$id]
+  if ($Test) {
+    # stubborn apps stay open and tray apps hide, so both can be tested
+    $f = Join-Path $Dir 'fake-running.txt'; $keep = @(Get-Content $f | Where-Object { ($_ -split '\|')[0] -ne $id })
+    if (-not $force -and $id -eq 'stubborn') { return @{ ok=$true; name=$a.name } }
+    if (-not $force -and $id -eq 'discord') { $keep += 'discord|Discord|1' }
+    Set-Content $f $keep; return @{ ok=$true; name=$a.name }
+  }
+  if (-not $force) {
+    if ($a.hidden) { return @{ ok=$true; name=$a.name } }
+    $sent = 0; foreach ($h in $a.wins) { if ([PCR.Wnd]::Close($h)) { $sent++ } }
+    if (-not $sent) { throw "Windows won't let PC Remote close $($a.name), maybe because it runs as administrator." }
+  } else {
+    if (-not $a.procs.Count -and $id -notlike 'java:*') { throw "$($a.name) can't be forced to close from here." }
+    $me = (Get-Process -Id $PID).SessionId; $n = 0
+    $list = if ($id -like 'java:*') { @(Get-Process -Id $a.pids -ErrorAction SilentlyContinue) } else { @(Get-Process -Name $a.procs -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $me -and $_.Id -ne $PID }) }
+    foreach ($x in $list) { try { Stop-Process -Id $x.Id -Force -ErrorAction Stop; $n++ } catch {} }
+    # Closing the main part takes its helpers with it, so only complain if it is really still there.
+    Start-Sleep -Milliseconds 300
+    if (-not $n -and @($list | Where-Object { Get-Process -Id $_.Id -ErrorAction SilentlyContinue }).Count) { throw "Windows won't let PC Remote close $($a.name)." }
+  }
+  Log "closed $($a.name)$(if ($force) { ' (forced)' })"; Tell "$($a.name) was closed from a phone."
+  @{ ok=$true; name=$a.name }
+}
+# ---- Send to PC: a link opens, text goes on the clipboard, files are saved but never opened.
+$InDir = Join-Path $DlDir 'From phone'; $script:Up = @{}; $script:UpDone = @{}; $MaxFile = 2gb
+function Get-SafeName([string]$n) {
+  $n = ($n -split '[\\/]')[-1] -replace '[\x00-\x1f\x7f<>:"|?*%]', '_'
+  $n = $n.Trim(' ', '.'); if (-not $n) { $n = 'file' }
+  $e = [IO.Path]::GetExtension($n); $b = [IO.Path]::GetFileNameWithoutExtension($n)
+  if ($e.Length -gt 12) { $b = $n; $e = '' }
+  if ($b -match '^(con|prn|aux|nul|com\d|lpt\d)(\.|$)') { $b = "_$b" }
+  if ($b.Length -gt 80) { $b = $b.Substring(0, 80) }
+  "$b$e"
+}
+function Get-FreePath([string]$n) {
+  $e = [IO.Path]::GetExtension($n); $b = [IO.Path]::GetFileNameWithoutExtension($n); $f = Join-Path $InDir $n
+  for ($i = 2; Test-Path -LiteralPath $f; $i++) { $f = Join-Path $InDir "$b ($i)$e" }
+  $f
+}
+function Save-Part($id, $name, [long]$at, [long]$total, [byte[]]$b) {
+  if ($id -notmatch '\A[0-9a-f]{16}\z' -or $total -lt 0 -or $at -lt 0 -or $at + $b.Length -gt $total) { throw 'Bad request' }
+  if ($total -gt $MaxFile) { throw 'That file is too big. The limit is 2 GB.' }
+  foreach ($k in @($script:Up.Keys)) { if (((Get-Date) - $script:Up[$k].T).TotalMinutes -gt 30) { Remove-Item -LiteralPath $script:Up[$k].F -Force -ErrorAction SilentlyContinue; $script:Up.Remove($k) } }
+  if ($script:UpDone[$id]) { return @{ at=$total; done=$true; name=$script:UpDone[$id] } }
+  if (-not $script:Up.ContainsKey($id)) {
+    if ($at -ne 0) { throw 'The upload was interrupted. Try again.' }
+    if ($script:Up.Count -ge 10) { throw 'Too many files at once. Wait for the others to finish.' }
+    [void](New-Item -ItemType Directory -Force $InDir)
+    try { $free = (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($InDir))).AvailableFreeSpace } catch { $free = [long]::MaxValue }
+    if ($free -lt $total + 1gb) { throw 'That PC is nearly out of storage.' }
+    $f = Join-Path $InDir ".$id.sending"; [IO.File]::WriteAllBytes($f, (New-Object byte[] 0))
+    $script:Up[$id] = @{ F=$f; At=[long]0; Name=(Get-SafeName $name); T=(Get-Date) }
+  }
+  $u = $script:Up[$id]; $u.T = Get-Date
+  # A part that is sent twice, after a dropped reply, is simply skipped.
+  if ($at + $b.Length -le $u.At -and $b.Length) { return @{ at=$u.At } }
+  if ($at -ne $u.At) { throw 'The upload was interrupted. Try again.' }
+  $s = [IO.File]::Open($u.F, 'Append'); try { $s.Write($b, 0, $b.Length) } finally { $s.Close() }
+  $u.At += $b.Length
+  if ($u.At -lt $total) { return @{ at=$u.At } }
+  $script:Up.Remove($id); $to = Get-FreePath $u.Name; [IO.File]::Move($u.F, $to)
+  if ($script:UpDone.Count -gt 200) { $script:UpDone.Clear() }; $script:UpDone[$id] = Split-Path $to -Leaf
+  Log 'saved a file from a phone'; Tell "Saved from a phone: $(Split-Path $to -Leaf)"
+  return @{ at=$total; done=$true; name=(Split-Path $to -Leaf) }
+}
+function Receive-Text([string]$t, [bool]$copy) {
+  $t = $t.Trim(); if (-not $t) { throw 'There is nothing to send.' }; if ($t.Length -gt 20000) { throw 'That text is too long.' }
+  $links = [regex]::Matches($t, 'https?://[^\s"<>]+')
+  if (-not $copy -and $links.Count -eq 1) {
+    $u = $null; if (-not [Uri]::TryCreate($links[0].Value, [UriKind]::Absolute, [ref]$u) -or $u.Scheme -notin 'http','https') { throw 'That link does not look right.' }
+    if ($Test) { Log "TEST link $($u.AbsoluteUri)" } else { Start-Process $u.AbsoluteUri; Log 'opened a link from a phone' }
+    Tell 'Opened a link from a phone.'; return @{ say='Opened on your PC.' }
+  }
+  if ($Test) { Log 'TEST clipboard' } else { [Windows.Forms.Clipboard]::SetDataObject($t, $true, 5, 100) }
+  Tell 'Text from a phone is ready to paste.'; return @{ say='Copied. Paste it on your PC with Ctrl+V.' }
+}
+# ---- Game downloads: Steam and Epic say what they are doing. Ubisoft doesn't, so watch how much it is saving.
+$script:Loading = @(); $script:NextLoad = Get-Date; $script:SteamSeen = @{}; $script:Was = @{}; $script:Ubi = @{ B=[long]-1; T=(Get-Date); Hot=0; Cool=0; On=$false }
+$SteamDir = if ($Test) { Join-Path $Dir 'steam' } else { (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath }
+$EpicDir = if ($Test) { Join-Path $Dir 'epic' } else { Join-Path "$env:ProgramData" 'Epic\EpicGamesLauncher\Data\Manifests' }
+function Get-SteamLoading {
+  if (-not $SteamDir -or -not (Test-Path $SteamDir)) { return }
+  $libs = @($SteamDir); $v = Join-Path $SteamDir 'steamapps/libraryfolders.vdf'
+  if (Test-Path $v) { $libs += [regex]::Matches((Get-Content $v -Raw), '"path"\s+"([^"]+)"') | ForEach-Object { $_.Groups[1].Value -replace '\\\\', '\' } }
+  $done = @{}
+  foreach ($l in $libs) { foreach ($f in @(Get-ChildItem (Join-Path $l 'steamapps') -Filter 'appmanifest_*.acf' -File -ErrorAction SilentlyContinue)) {
+    if ($done[$f.Name]) { continue }; $done[$f.Name] = 1
+    $c = $script:SteamSeen[$f.FullName]
+    if (-not $c -or $c.T -ne $f.LastWriteTimeUtc) {
+      $t = ''; try { $t = [IO.File]::ReadAllText($f.FullName) } catch { continue }
+      $st = 4; if ($t -match '"StateFlags"\s+"(\d+)"') { $st = [long]$Matches[1] }; $n = 'A Steam game'; if ($t -match '"name"\s+"([^"]+)"') { $n = $Matches[1] }
+      $c = @{ T=$f.LastWriteTimeUtc; S=$st; N=$n }; $script:SteamSeen[$f.FullName] = $c
+    }
+    if ($c.S -band 1024) { @{ id="steam:$($f.Name)"; name=$c.N; from='Steam'; paused=[bool]($c.S -band 512) } }
+  } }
+}
+function Get-EpicLoading {
+  foreach ($f in @(Get-ChildItem (Join-Path $EpicDir 'Pending') -Filter '*.item' -File -ErrorAction SilentlyContinue)) {
+    $n = 'An Epic game'; try { $j = [IO.File]::ReadAllText($f.FullName) | ConvertFrom-Json; if ($j.DisplayName) { $n = [string]$j.DisplayName } } catch {}
+    @{ id="epic:$($f.Name)"; name=$n; from='Epic'; paused=$false }
+  }
+}
+function Get-UbisoftLoading {
+  if ($Test) { if (Test-Path (Join-Path $Dir 'fake-ubisoft.txt')) { @{ id='ubisoft'; name='Ubisoft download'; from='Ubisoft'; paused=$false } }; return }
+  if (-not $script:Wnd) { return }
+  $x = @(Get-Process -Name 'upc' -ErrorAction SilentlyContinue)[0]; $u = $script:Ubi; $b = [long]-1
+  if ($x) { try { $b = [PCR.Wnd]::Written($x.Handle) } catch {} }
+  $s = ((Get-Date) - $u.T).TotalSeconds
+  if ($b -lt 0) { $u.On = $false; $u.Hot = 0 }
+  elseif ($u.B -ge 0 -and $b -ge $u.B -and $s -gt 1) {
+    $rate = ($b - $u.B) / $s
+    if ($rate -gt 700kb) { $u.Hot++; $u.Cool = 0 } elseif ($rate -lt 60kb) { $u.Hot = 0; $u.Cool++ }
+    if ($u.Hot -ge 3) { $u.On = $true }; if ($u.Cool -ge 9) { $u.On = $false }   # about 30 seconds busy, 90 seconds quiet
+  }
+  $u.B = $b; $u.T = Get-Date
+  if ($u.On) { @{ id='ubisoft'; name='Ubisoft download'; from='Ubisoft'; paused=$false } }
+}
+function Get-BrowserLoading {
+  foreach ($f in @(Get-ChildItem $DlDir -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.crdownload','.part','.opdownload' })) {
+    # Left-over pieces of old downloads are not being written to, so nothing has them open.
+    $busy = $Test; if (-not $Test) { try { ([IO.File]::Open($f.FullName, 'Open', 'Read', 'Read, Delete')).Close() } catch [IO.FileNotFoundException] {} catch { $busy = $true } }
+    if ($busy) { @{ id="web:$($f.Name)"; name='Browser download'; from='Browser'; paused=$false } }
+  }
+}
+function Watch-Games {
+  if ((Get-Date) -lt $script:NextLoad) { return }
+  $script:NextLoad = (Get-Date).AddSeconds($(if ($Test) { 1 } else { 10 }))
+  $games = @(@(Get-SteamLoading) + @(Get-EpicLoading) + @(Get-UbisoftLoading) | Where-Object { $_ }); $now = @{}; foreach ($g in $games) { $now[$g.id] = 1 }
+  foreach ($k in @($script:Was.Keys)) {
+    if ($now[$k]) { continue }
+    # A Steam game counts as finished only if Steam now says it is fully installed.
+    if ($k -like 'steam:*') { $c = @($script:SteamSeen.GetEnumerator() | Where-Object { $_.Key -like "*$($k.Substring(6))" -and (Test-Path -LiteralPath $_.Key) } | Select-Object -First 1); if (-not $c.Count -or -not ($c[0].Value.S -band 4)) { continue } }
+    if ($k -like 'epic:*' -and -not (Test-Path -LiteralPath (Join-Path $EpicDir $k.Substring(5)))) { continue }
+    $script:Downloads++; Log 'a game download finished'
+  }
+  $script:Was = $now
+  $script:Loading = @($games + @(Get-BrowserLoading) | Where-Object { $_ } | Select-Object -First 12)
+}
 # ---- Trackpad and keyboard. Off until a PIN is set on this PC.
 $script:Token = ''; $script:TokenUntil = Get-Date; $script:Fails = 0; $script:LockedUntil = Get-Date; $script:LastInput = (Get-Date).AddDays(-1)
 $PinFile = Join-Path $Dir 'pin.txt'
@@ -393,7 +606,10 @@ function Handle($client) {
   $hd = @{}
   foreach ($l in $lines[1..($lines.Length)]) { if ($l -match '^([^:]+):\s*(.*)$') { $hd[$Matches[1].ToLower()] = $Matches[2] } }
   $len = 0; [void][int]::TryParse([string]$hd['content-length'], [ref]$len)
-  if ($len -lt 0 -or $len -gt 65536) { Send-Json $s 413 @{ error='Too big' }; return }
+  # Pieces of a file may be bigger, but only from a phone with the right key.
+  $put = $method -eq 'POST' -and $path -eq '/api/put' -and [string]$hd['x-key'] -ceq $Key
+  if ($len -lt 0 -or $len -gt $(if ($put) { 2200000 } else { 65536 })) { Send-Json $s 413 @{ error='Too big' }; return }
+  if ($put) { $buf = New-Object byte[] 65536 }
   while ($ms.Length -lt $end + 4 + $len) {
     $n = $s.Read($buf, 0, $buf.Length); if ($n -le 0) { return }; $ms.Write($buf, 0, $n)
   }
@@ -415,6 +631,14 @@ function Handle($client) {
   if ([string]$hd['x-key'] -cne $Key) { Send-Json $s 401 @{ error='Wrong key' }; return }
 
   if ($script:Paused -and $method -eq 'POST' -and $path -notlike '/api/update*') { Send-Json $s 400 @{ error='Remote control is paused on that PC.' }; return }
+  if ($put) {
+    $script:LastInput = Get-Date
+    try {
+      $b = New-Object byte[] $len; [Array]::Copy($ms.GetBuffer(), $end + 4, $b, 0, $len)
+      Send-Json $s 200 (Save-Part ([string]$hd['x-id']) ([Uri]::UnescapeDataString([string]$hd['x-name'])) ([long]$hd['x-at']) ([long]$hd['x-total']) $b)
+    } catch { $m = [string]$_.Exception.Message; Log "file not saved: $m"; Send-Json $s 400 @{ error=$(if ($m -match '^(That|Too many|The upload)') { $m } else { 'That PC could not save the file.' }) } }
+    return
+  }
   $body = $null
   if ($len -gt 0) {
     try { $body = [Text.Encoding]::UTF8.GetString($ms.ToArray(), $end + 4, $len) | ConvertFrom-Json }
@@ -428,6 +652,7 @@ function Handle($client) {
     Send-Json $s 200 @{
       name = [Environment]::MachineName; pending = $p; volume = (Get-Vol); night = @{ busy=[bool]$script:Night; text=$script:NightMsg }
       paused = $script:Paused; screen = ((Test-Path $ScreenFile) -and ($Test -or $script:Eye)); version = $Version; updateFailed = $(try { [int](Get-Content (Join-Path $Dir 'update-failed.txt') -Raw -ErrorAction Stop) } catch { 0 })
+      loading = [object[]]@($script:Loading | ForEach-Object { @{ name=$_.name; from=$_.from; paused=$_.paused } })
       downloads = $script:Downloads; pin = (Test-Path $PinFile)
       apps = [object[]]@($apps | ForEach-Object { @{ id=$_.id; name=$_.name } })
       groups = [object[]]@(Read-List 'groups.json' 'groups' | ForEach-Object { @{ id=$_.id; name=$_.name; apps=[object[]]@($_.apps) } })
@@ -436,6 +661,22 @@ function Handle($client) {
   if ($method -eq 'POST' -and $path -eq '/api/action') {
     if (Do-Action ([string]$body.action)) { Send-Json $s 200 @{ ok=$true } } else { Send-Json $s 400 @{ error='Unknown action' } }
     return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/open') {
+    try { Send-Json $s 200 @{ open=[object[]]@((Get-Running).Values | ForEach-Object { @{ id=$_.id; name=$_.name; hidden=$_.hidden } }) } }
+    catch { Log "open list: $_"; Send-Json $s 400 @{ error='That PC could not list its open apps.' } }
+    return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/close') {
+    try { Send-Json $s 200 (Close-App ([string]$body.id) ($body.force -eq $true)) } catch { Log "close: $_"; Send-Json $s 400 @{ error=[string]$_.Exception.Message } }
+    return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/send') {
+    try { Send-Json $s 200 (Receive-Text ([string]$body.text) ($body.copy -eq $true)) } catch { Log "send: $_"; Send-Json $s 400 @{ error=$(if ("$($_.Exception.Message)" -match '^(That|There)') { [string]$_.Exception.Message } else { 'That PC could not take it. Try again.' }) } }
+    return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/showfiles') {
+    if (-not $Test) { [void](New-Item -ItemType Directory -Force $InDir); Start-Process explorer.exe ('"' + $InDir + '"') }; Send-Json $s 200 @{ ok=$true }; return
   }
   if ($method -eq 'POST' -and $path -eq '/api/updatecheck') {
     try { $l = Get-Latest ([bool]$body.fresh); Send-Json $s 200 @{ current=$Version; latest=[int]$l.version; available=([int]$l.version -gt $Version); notes=[object[]]@($l.notes) } }
@@ -526,7 +767,7 @@ while ($true) {
       } elseif (((Get-Date) - $w.T).TotalSeconds -gt 10) { $waiting.Remove($w); $w.C.Close() }
     }
     if (-not $Test) { [PCR.In]::LetGo() }
-    Run-Tray; Run-Restart; Run-Night; Run-Pending; Watch-Downloads
+    Run-Tray; Run-Restart; Run-Night; Run-Pending; Watch-Downloads; Watch-Games
   } catch { Log "loop error: $_" }
   Start-Sleep -Milliseconds $(if (((Get-Date) - $script:LastInput).TotalSeconds -lt 3) { 5 } else { 60 })
 }

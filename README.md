@@ -21,6 +21,9 @@ Control a Windows PC from your phone: open apps, change the volume, use a trackp
 - Volume slider, mute and play/pause
 - Trackpad and keyboard, protected by a PIN
 - Lock, sleep, restart and shut down
+- See what's open and close one app
+- Send a link, some text, or photos and files from your phone
+- See browser, Steam, Epic and Ubisoft downloads
 - "Done for the night" closes your apps, then shuts down only if they all closed
 
 **Optional server PC (always-on Ubuntu)**
@@ -79,6 +82,14 @@ Calendar links and keys stay in the server's private settings file. The printer 
 ## Seeing the screen
 
 On a Windows PC, run **5 - Set trackpad PIN** and say yes to seeing the screen. Then tap **See screen**: tap to click, slide to scroll, hold to right-click or drag, and use two fingers to zoom. It has no sound, uses a lot of mobile data, and the PC shows a message when someone starts watching. Nothing is recorded.
+
+## Sending things to the PC
+
+Tap **Send to PC**. A link opens in the browser, text goes on the clipboard, and files are saved in **Downloads > From phone**. Files are never opened by themselves. You can also set up a Share button shortcut on iPhone, using the steps on that screen.
+
+## Downloads
+
+Your first PC's downloads show on the Home tab while they run. With alerts on, you hear when one finishes, and you can have the PC shut down afterwards, with 2 minutes to cancel. Ubisoft Connect doesn't share its progress, so PC Remote watches how much it is saving. Pausing it can look like it finished.
 
 ## Playing music
 
