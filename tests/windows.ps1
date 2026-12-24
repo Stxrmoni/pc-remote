@@ -70,7 +70,7 @@ try {
   $hold.Close(); Remove-Item (Join-Path $HOME 'Downloads\*.crdownload'); [IO.File]::WriteAllText($acf, $m.Replace('FLAG', '4')); Start-Sleep 13
   $s2 = (Api 'status').Content | ConvertFrom-Json; Check 'notices a finished game' (@($s2.loading).Count -eq 0 -and $s2.downloads -gt $was) "$was to $($s2.downloads)"
   # Bigger AI control
-  function Smart($b) { try { (Api 'do' $b).Content | ConvertFrom-Json } catch { $r = New-Object IO.StreamReader $_.Exception.Response.GetResponseStream(); $r.ReadToEnd() | ConvertFrom-Json } }
+  function Smart($b) { try { (Api 'do' $b).Content | ConvertFrom-Json } catch { $_.ErrorDetails.Message | ConvertFrom-Json } }
   $docs = [Environment]::GetFolderPath('MyDocuments'); $keep = Join-Path $docs 'keepme.txt'; Set-Content $keep 'KEEP'; [IO.File]::WriteAllText((Join-Path $docs 'maths [1] homework.txt'), 'x'); Set-Content (Join-Path $docs 'danger.bat') "del `"$keep`""
   $al = (Smart @{ do='apps' }).apps; Check 'lists installed apps, minus risky ones' ($al.Count -gt 3 -and -not ($al | Where-Object { $_.name -match 'PowerShell|Command Prompt|Registry|Disk Cleanup|Uninstall' })) "$($al.Count): $((($al | Select-Object -First 5) | ForEach-Object { $_.name }) -join ', ')"
   $f = (Smart @{ do='find'; name='maths homework'; how='any' }).files; Check 'finds a file' ($f.Count -eq 1 -and $f[0].name -eq 'maths [1] homework.txt') $f[0].name
@@ -80,6 +80,8 @@ try {
   Start-Sleep 2; $n = Open-Now | Where-Object { $_.name -match 'Notepad' } | Select-Object -First 1
   foreach ($h in 'left','right','maximize','minimize','focus') { $r = Smart @{ do='window'; name=$n.id; how=$h }; Start-Sleep 1; $w = (Get-Process notepad | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1); Write-Host "window $h`: $($r.ok) $($r.error)" ; if (-not $r.ok) { Check "window $h" $false $r.error } }
   Check 'window jobs work' $true
+  Add-Type -Namespace T -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint p);'
+  $fp = [uint32]0; [void][T.U]::GetWindowThreadProcessId([T.U]::GetForegroundWindow(), [ref]$fp); Write-Host "window in front: $((Get-Process -Id $fp).ProcessName)"
   $r = Smart @{ do='type'; text='Typed by AI' }; Write-Host "typing into Notepad: $($r.say)$($r.error)"
   Add-Type -AssemblyName System.Windows.Forms; Start-Sleep 1; Check 'types only into a text box' ($r.say -eq 'Typed it.') "$($r.say)$($r.error)"
   [Windows.Forms.SendKeys]::SendWait('^a'); Start-Sleep 1; $r = Smart @{ do='type'; text='x' }; Check 'will not type over selected text' ($r.error -match 'selected') "$($r.say)$($r.error)"

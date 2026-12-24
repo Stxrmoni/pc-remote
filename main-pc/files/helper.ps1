@@ -438,7 +438,7 @@ function Get-Place([string]$n) {
   [Environment]::GetFolderPath($Folders[$n])
 }
 # Tools that could be used to remove things are left out. Approve one by hand if you want it.
-$NotSmart = 'uninstall|\bremove|\breset|recovery|registry|regedit|command prompt|powershell|terminal|\bcmd\b|\bbash\b|\bwsl\b|ubuntu|debian|\bdisk|defragment|format|clean|installer|\bsetup\b|^run$|event viewer|management|^services$|scheduler|system configuration|policy|component|odbc|iscsi|erase|shred|wipe|backup|restore'
+$NotSmart = 'uninstall|\bremove|\breset|recovery|registry|regedit|\bprompt\b|\bshell\b|\bcmd\b|command line|powershell|terminal|\bcmd\b|\bbash\b|\bwsl\b|ubuntu|debian|\bdisk|defragment|format|clean|installer|\bsetup\b|^run$|event viewer|management|^services$|scheduler|system configuration|policy|component|odbc|iscsi|erase|shred|wipe|backup|restore'
 $script:Start = $null; $script:StartAt = (Get-Date).AddDays(-1); $script:Found = @{}
 function Get-Installed {
   if ($null -eq $script:Start -or ((Get-Date) - $script:StartAt).TotalMinutes -gt 30) {
@@ -460,8 +460,9 @@ function Test-TextBox {
     if ($pn -match '^(cmd|powershell|powershell_ise|pwsh|WindowsTerminal|conhost|OpenConsole|wsl|bash|mintty|regedit|mmc|explorer)$') { return "I don't type into that kind of window." }
     $o = $null; $v = $f.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$o); $ro = if ($v) { $o.Current.IsReadOnly } else { $true }
     $k = $f.Current.ControlType; $t = $null; $hasText = $f.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$t)
-    if ($v -and $ro) { return 'Click in a text box on your PC first.' }
-    if (-not ($k -eq [Windows.Automation.ControlType]::Edit -or ($k -eq [Windows.Automation.ControlType]::Document -and ($v -or $pn -match '^(notepad|winword|wordpad)$')))) { return 'Click in a text box on your PC first.' }
+    $look = "text box check: $pn $($k.ProgrammaticName) value=$v readonly=$ro text=$hasText"
+    if ($v -and $ro) { Log $look; return 'Click in a text box on your PC first.' }
+    if (-not ($k -eq [Windows.Automation.ControlType]::Edit -or ($k -eq [Windows.Automation.ControlType]::Document -and ($v -or $pn -match '^(notepad|winword|wordpad)$')))) { Log $look; return 'Click in a text box on your PC first.' }
     # Typing over selected text would replace it.
     if ($hasText) { foreach ($r in @($t.GetSelection())) { if ($r.GetText(2)) { return 'Some text is selected, and typing would replace it. Click once in the box first.' } } }
     return ''
