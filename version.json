@@ -6,7 +6,7 @@
   "See game and browser downloads, and shut down when they finish"
  ],
  "main": {
-  "helper.ps1": "5f8149b5f9c7d210dae7eda3abc952527cdf77929bd5bf9e1a59bb3fa8a0bcfd",
+  "helper.ps1": "76a2e1041942a6258d4e659350e6c83ad2c39aee56713b40b074a2499718d725",
   "page.html": "85347f9ff9c987d964a5856c296fd4b256ff053f1a8e3c84596f500ba8eabb74",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
   "addapps.ps1": "d6d91cd94aa2bb9256e0ffa1b14519060c1f9eaff6682bdd268f6301f237f752",

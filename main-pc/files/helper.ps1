@@ -373,7 +373,7 @@ function Close-App([string]$id, [bool]$force) {
     Start-Sleep -Milliseconds 300
     if (-not $n -and @($list | Where-Object { Get-Process -Id $_.Id -ErrorAction SilentlyContinue }).Count) { throw "Windows won't let PC Remote close $($a.name)." }
   }
-  Log "closed $($a.name)$(if ($force) { ' (forced)' })"; Tell "$($a.name) was closed from a phone."
+  if ($force) { Log "closed $($a.name) (forced)"; Tell "$($a.name) was closed from a phone." } else { Log "asked $($a.name) to close"; Tell "A phone asked $($a.name) to close." }
   @{ ok=$true; name=$a.name }
 }
 # ---- Send to PC: a link opens, text goes on the clipboard, files are saved but never opened.
