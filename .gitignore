@@ -1,6 +1,7 @@
 # Private keys and personal settings. Never commit these.
 config.json
 config.json.tmp
+*.bak
 key.txt
 pin.txt
 pair.html

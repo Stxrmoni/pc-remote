@@ -584,7 +584,7 @@ function Run-Pending {
 function Send($s, [int]$code, $type, [string]$body) {
   $b = [Text.Encoding]::UTF8.GetBytes($body)
   $h = "HTTP/1.1 $code X`r`nContent-Type: $type; charset=utf-8`r`nContent-Length: $($b.Length)`r`n" +
-       "Cache-Control: no-store`r`nX-Frame-Options: DENY`r`nReferrer-Policy: no-referrer`r`nConnection: close`r`n`r`n"
+       "Cache-Control: no-store`r`nX-Frame-Options: DENY`r`nReferrer-Policy: no-referrer`r`nX-Content-Type-Options: nosniff`r`nContent-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src blob: data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`r`nConnection: close`r`n`r`n"
   $hb = [Text.Encoding]::ASCII.GetBytes($h)
   $s.Write($hb, 0, $hb.Length); $s.Write($b, 0, $b.Length); $s.Flush()
 }

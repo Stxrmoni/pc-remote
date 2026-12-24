@@ -45,7 +45,8 @@ HERE = Dev(cfg['server_pc']); devs.append(HERE)
 def D(): return getattr(ctx, 'dev', None) or devs[0]
 
 # Phones. The first phone uses the main key and can change everything. Each extra phone has its own key, PCs and alerts.
-def phones(): return cfg.setdefault('phones', [])
+cfg.setdefault('phones', []); cfg.setdefault('phrases', [])
+def phones(): return cfg['phones']
 def P(): return getattr(ctx, 'phone', None) or cfg
 def allowed(d, ph=None): ph = ph or P(); return ph is cfg or d.c['id'] in ph['pcs']
 OWNER = {'/api/settings', '/api/connect', '/api/pair', '/api/forget', '/api/choose', '/api/teach', '/api/groups', '/api/update', '/api/server-restart', '/api/phones'}
@@ -378,10 +379,11 @@ def icon(b):
 # Every alert has its own switch. Settings only keep the ones turned off, so new ones start on.
 ALERTS = {'on': ('Your PC', 'It turned on', ''), 'ready': ('Your PC', 'Your apps are open and ready', ''), 'fail': ('Your PC', "It didn't turn on, or an app didn't open", ''),
           'dl': ('Your PC', 'A download finished', ''), 'off': ('Your PC', "It's about to shut down after downloads", ''), 'stay': ('Your PC', "Done for the night didn't shut it down", ''),
-          'restart': ('Server PC', 'It restarted', ''), 'health': ('Server PC', 'Low storage or running hot', ''),
+          'restart': ('Server PC', 'It restarted', ''), 'health': ('Server PC', 'Low storage or running hot', ''), 'phone': ('Server PC', 'A new phone connected', ''),
           'mc': ('Your other things', 'Minecraft server went down', 'minecraft'), 'print': ('Your other things', '3D print finished or failed', 'bambu_ip'), 'game': ('Your other things', 'Roblox game got busy', 'roblox')}
 def has(k, ph):
     """An extra phone only hears about PCs it can use."""
+    if k == 'phone': return ph is cfg
     return allowed(devs[0] if ALERTS[k][0] == 'Your PC' else HERE, ph)
 def muted(ph):
     m = ph.get('alerts_off'); return [k for k in m if k in ALERTS] if isinstance(m, list) else []
@@ -474,10 +476,16 @@ def manage(b):
         if base == 'home': base = f'http://{home_ip()}:{PORT}' if home_ip() else ''
         if not re.fullmatch(r'https?://[A-Za-z0-9.-]{1,60}(:\d{1,5})?', base): raise ValueError('Could not work out the address.')
         u = f'{base}/#{x["key"]}'; say = {'name': x['name'], 'url': u, 'qr': qr(u) if len(u) <= 106 else ''}
+    if b.get('edit'):
+        x = next((x for x in phones() if x['id'] == b['edit']), None); ids = {d.c['id'] for d in devs}
+        pcs = [i for i in b.get('pcs') or [] if isinstance(i, str) and i in ids]
+        if not x: raise ValueError('That phone was removed.')
+        if not pcs: raise ValueError('Pick at least one PC, or remove the phone.')
+        with lock: x['pcs'] = pcs; save()
     if b.get('remove'):
         with lock: cfg['phones'] = [x for x in phones() if x['id'] != b['remove']]; save()
     names = {d.c['id']: d.name for d in devs}
-    return {**say, 'phones': [{'id': x['id'], 'name': x['name'], 'used': bool(x.get('used')), 'pcs': [names[i] for i in x['pcs'] if i in names]} for x in phones()]}
+    return {**say, 'phones': [{'id': x['id'], 'name': x['name'], 'used': bool(x.get('used')), 'pcs': [names[i] for i in x['pcs'] if i in names], 'ids': x['pcs']} for x in phones()]}
 
 def loading(): return [x for x in (D().seen['data'] or {}).get('loading') or [] if isinstance(x, dict)] if D() is devs[0] else []
 def arm(on=True):
@@ -530,7 +538,7 @@ def learn_mac():
 def poll(dev):
     ctx.dev = dev
     """Keep checking the main PC in the background so the page never waits on it."""
-    n, last, prev = 0, time.time(), None
+    n, last, prev, miss = 0, time.time(), None, 0
     while not dev.gone:
         try:
             d = helper('status', timeout=2)
@@ -541,9 +549,11 @@ def poll(dev):
                     D().c['apps'], D().c['groups'] = d['apps'], d['groups']; save()
             update_main(d)
             if n % 30 == 0 and dev is not HERE: learn_mac()
-            n += 1
-        except (Offline, Refused, ValueError, KeyError):
-            D().seen['data'] = None
+            n += 1; miss = 0
+        except Exception as e:  # one slow answer, like when a game is loading, does not mean the PC is off
+            miss += 1
+            if not isinstance(e, (Offline, Refused, ValueError, KeyError)): print(f'Problem checking {dev.name}: {type(e).__name__}: {e}', flush=True)
+            if miss > 1: D().seen['data'] = None
         time.sleep(2)
 
 def online(): return D().seen['data'] is not None
@@ -1007,7 +1017,7 @@ def watch_links():
                 was['avg'] = n if was['avg'] is None else was['avg'] * 0.95 + n * 0.05
             except (ValueError, KeyError, TypeError): pass
 
-def phrases(): return cfg.setdefault('phrases', [])
+def phrases(): return cfg['phrases']
 def norm(x): return ' '.join(words(x))
 def teach(say, do):
     if P() is not cfg: raise ValueError('Only the main phone can teach it things.')
@@ -1104,6 +1114,58 @@ def shut(what):
         r = {'confirm': 'force:' + '|'.join(a['id'] for a in still + back), 'device': D().c['id']}
     return {'say': ' '.join(say), **r}
 
+LEAD = r' (?:(?:please|can you|could you|hey|ok|okay|now|just|go and) )*'
+OFF = r' (?:shut ?down|turn (?:it |the pc |my pc |pc )?off|power off|go off|turn off) '
+A_PC = r'(?:the |my |this |main |your |whole )*(?:pc|computer|laptop|it|everything|all|down)'
+def apps_open():
+    try: return open_list()
+    except (Offline, Refused, ValueError, KeyError): return []
+def join_up(first, second):
+    """Do one thing, then the next. A question is always left until last, and only one is asked."""
+    a = ask_pc(first)
+    if a.get('confirm'): return {**a, 'say': f'I have not done the rest yet: {second}. ' + a['say']}
+    b = ask_pc(second); return {**b, 'say': a['say'] + ' ' + b['say']}
+def careful(t):
+    """Requests that name an app but do not want it opened, and power requests with a condition."""
+    if re.search(r' (don t|dont|do not|never) ', t): return
+    known = lambda x: find(x)[0] or matching(x, apps_open())
+    m = re.match(r' (.+?) (?:and then |then |and )((?:close|quit|exit|kill|force close|shut) (.+)|pause|mute|unmute|lock|lock (?:it|the pc|my pc)) $', t)
+    if m and not re.match(LEAD + r'(?:close|quit|exit|kill|google|search|look up) ', t) and (not m[3] or known(m[3])): return join_up(m[1], m[2])
+    if re.search(OFF, t) and not re.search(r' (cancel|stop) ', t):
+        m = re.search(r' at (\d{1,2})(?: ?(\d\d))? ?(am|pm|a m|p m)? ', t)
+        if m and int(m[1]) < 24 and int(m[2] or 0) < 60 and D() is not HERE:
+            now = datetime.datetime.now(); h, mi, ap = int(m[1]), int(m[2] or 0), (m[3] or '').replace(' ', '')
+            hours = [h % 12 + 12 * (ap == 'pm')] if ap else [h] if h > 12 or h == 0 else [h % 12, h % 12 + 12]
+            waits = [(datetime.timedelta(hours=x, minutes=mi) - datetime.timedelta(hours=now.hour, minutes=now.minute)).total_seconds() / 60 % 1440 for x in hours]
+            mins = int(min(waits)) or 1440
+            if mins > 720: return {'say': 'I can only set a shut down up to 12 hours ahead.'}
+            return {'say': f'Shut down {D().name} at {(now + datetime.timedelta(minutes=mins)).strftime("%I:%M %p").lstrip("0").lower()}?', 'confirm': f'timer:{mins}', 'device': D().c['id']}
+        if re.search(r' (when|once|if|unless|until|after|as soon as) ', t) and not re.search(DONE, t): return {'say': 'I can shut down now, in a set time, at a set time, or when downloads finish. I did not do anything.'}
+    if re.match(r' (?:is|are|has|have|did|does|how long|how much|hows|how s|when will) ', t) and re.search(r' (download\w*|install\w*|updat\w*|finish\w*|done) ', t) and not re.search(r' (print|printer|bambu) ', t) and D() is devs[0] and online():
+        l = loading(); return {'say': 'Still downloading: ' + ', '.join(x['name'] for x in l) + '. I can\'t see how long is left.' if l else 'I can\'t see any downloads running.'}
+    if re.search(r' (stop|pause|cancel|resume) (?:the |my |all |this )*(?:\w+ )?downloads? ', t): return {'say': 'I can\'t pause or stop downloads. Do that in Steam, Epic, Ubisoft or your browser.'}
+    m = re.match(r' (?:is|are) (.+?) (?:still )?(open|running|on|closed)(?: right now| rn| now)? $', t)
+    if m and re.fullmatch(A_PC, m[1]): return {'say': f'{D().name} is {"on" if online() else "off, or not reachable"}.'}
+    if m and m[2] != 'on' and online():
+        got = matching(m[1], open_list())
+        if got: return {'say': f'Yes, {got[0]["name"]} is {"running in the background" if got[0]["hidden"] else "open"}.'}
+        if find(m[1])[0]: return {'say': f'No, {names(find(m[1])[0])[0]} is not open.'}
+    # A condition means later, so nothing may be closed right now.
+    if re.search(r' (when|once|if|unless|until|after|as soon as|before|while) ', t):
+        later = {'say': 'I can only open and close apps right now, not later. I did not do anything.'}
+        if re.match(LEAD + r'(?:close|quit|exit|kill|force) ', t): return later
+        if re.match(LEAD + r'(?:shut ?down|shut|stop|end|leave|get off) (?!(?:the |my )?(?:pc|computer|it) )', t) and find(t)[0]: return later
+        # "open Discord when my PC is on" is fine: that is what waking it and then opening apps does.
+        if re.match(LEAD + r'(?:open|launch|load|start|join) ', t) and re.search(r' (when|once|if|unless|until) ', t) and find(t)[0] and not re.search(r' (?:when|once) (?:it|the pc|my pc|pc|my computer|the computer)(?: s| is| has)? (?:turns? |turned |wakes? |boots? |starts? )?(?:on|up|ready|awake) ', t): return later
+        return
+    if re.search(r' (leave|hang up|end|get off|disconnect)(?: from)?(?: the| my| this)* (?:vc|call|voice|voice chat|voice channel|vc ?\d+) ', t): return {'say': 'I can\'t leave a call by itself. Say "close Discord" to leave it.'}
+    if re.match(LEAD + r'(?:close|quit|kill|exit)(?: out of)? (?:everything|all|every) ', t): return {'say': 'I close apps by name, so nothing gets closed by mistake. Say something like "close Discord and Siege", or use What\'s open.'}
+    m = re.match(LEAD + r'(?:shut ?down|shut|stop playing|stop|end|leave|get off|get out of|close down|exit out of|turn off|switch off) (.+?)(?: (?:on|for) (?:the |my )?(?:pc|computer))? $', t)
+    if m and not re.fullmatch(A_PC, m[1]) and ' server ' not in t and known(m[1]): return shut(m[1])
+    if re.search(r' (minimi[sz]e|maximi[sz]e|uninstall|reinstall|delete|remove|update|restart|reboot|stop|end|leave|get off|shut) ', t) and not re.search(r' (open|launch|play|join|start|load|watch|google|search) ', t) and (ids := find(t)[0]):
+        return {'say': f'I can open or close {names(ids)[0]}, but not that. I did not do anything.'}
+DONE = r' (?:when|once|after|as soon as) (?!\d|an? (?:hour|minute)|half )(?:.{0,60} )?(?:done|finish(?:es|ed)?|completes?|completed|downloaded|installed|updated)(?: (?:downloading|updating|installing))? '
+
 def quick(t):
     """Small commands that never need the AI."""
     act = lambda a, say: (helper('action', {'action': a}), {'say': say})[1]
@@ -1113,10 +1175,11 @@ def quick(t):
         n = 0.5 if m[1] == 'half an' else 1 if m[1] in ('a', 'an') else int(m[1]); n += 0.5 if m[3] else 0
         mins = max(1, min(720, round(n * (60 if m[2][0] == 'h' else 1))))
         return {'say': f'Shut down {D().name} in {mins} minutes?', 'confirm': f'timer:{mins}', 'device': D().c['id']}
+    if (r := careful(t)): return r
     done = r'(?:when|once|after|as soon as) (?:the |my |its |it s |it |all |everything |every |this |that |they |theyre |they re )*(?:game |steam |ubisoft |epic )?(?:(?:downloads?|updates?|installs?)(?: is| are| s| has| have)?(?: all)?(?: done| finish(?:es|ed)?| complete[sd]?| over)?|(?:is |are |has )?(?:done|finish(?:es|ed)?) (?:downloading|updating|installing))'
     if re.search(r' (don t|dont|do not|never|cancel) ', t) and re.search(' ' + done + ' ', t): arm(False); return {'say': f'OK, {D().name} will stay on after the downloads.'}
-    if re.search(' ' + done + ' ', t):
-        if re.search(r' (shut ?down|turn (?:it |the pc |my pc |pc )?off|power off|go off) ', t):
+    if re.search(' ' + done + ' ', t) or (re.search(DONE, t) and re.search(OFF + r'| (?:tell me|let me know|alert me|message me|notify me|ping me) ', t)):
+        if re.search(OFF, t):
             if not loading(): arm()
             return {'say': f'Shut down {D().name} when the downloads finish?', 'confirm': 'afterdl', 'device': D().c['id']}
         if re.search(r' (tell|let|alert|message|notify|ping|remind) ', t):
@@ -1137,13 +1200,12 @@ def quick(t):
     m = re.search(r' (?:turn|crank) (?:it|that|this|the (?:volume|music|sound)|volume) (up|down)(?: a (?:bit|little))? | (?:turn|crank) (up|down) (?:the )?(?:volume|music|sound) | volume (up|down) ', t)
     if m: up = 'up' in m.groups(); [act('volup' if up else 'voldown', '') for _ in range(2)]; return {'say': 'Volume up.' if up else 'Volume down.'}
     if re.search(r' unmute ', t): return act('mute', 'Mute toggled.')
-    if re.search(r" (?:what|whats|what s|which|show me what|show)(?: apps| programs)?(?: is| are| s| have i got| do i have)?(?: still)? (?:open|running)(?: apps)?(?: (?:on|right now|now|at the moment).*)? $", t):
+    if re.search(r" (?:what|whats|what s|which|show me what|show)(?: apps| programs)?(?: is| are| s| have i got| do i have)?(?: still)? (?:open|running)(?: apps)?(?: (?:on|right now|rn|now|at the moment).*)? $", t):
         a = open_list(); on = [x['name'] for x in a if not x['hidden']]; bg = [x['name'] for x in a if x['hidden']]
         return {'say': ('Open: ' + ', '.join(on) + '.' if on else 'Nothing is open.') + (' In the background: ' + ', '.join(bg) + '.' if bg else '')}
-    LEAD = r' (?:(?:please|can you|could you|hey|ok|okay|now|just|go and) )*'
-    m = re.match(LEAD + r'(close|quit|exit|kill|force close|force quit|turn off|switch off) (?!(?:it|this|that|everything|all|all my apps|the pc|my pc|pc|the computer|my computer|computer) )(.+?)(?: (?:on|for) (?:the |my )?(?:pc|computer))? $', t)
+    m = re.match(LEAD + r'(close|quit|exit|kill|force close|force quit|turn off|switch off)(?: down| out of)? (?!(?:it|this|that|everything|all|all my apps|the pc|my pc|pc|the computer|my computer|computer) )(.+?)(?: (?:on|for) (?:the |my )?(?:pc|computer))? $', t)
     if m:
-        what, more = (re.split(r' (?:and then |then |and )(?=(?:open|launch|load|play|watch|join|start|turn|set|pause|mute|lock|google) )', m[2], maxsplit=1) + [''])[:2]
+        what, more = (re.split(r' (?:and then |then |and )(?=(?:open|launch|load|play|watch|join|start|turn|set|pause|mute|lock|google)\b)', m[2], maxsplit=1) + [''])[:2]
         r = None
         if m[1] not in ('turn off', 'switch off') or find(what)[0]: r = shut(what)
         if r and more:
@@ -1308,13 +1370,16 @@ def settings(b):
         if yk: cfg['yt_key'] = '' if yk == 'remove' else yk
         save()
 
+# The page may only talk to this server and never load anything from elsewhere.
+CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src blob: data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
 class H(http.server.BaseHTTPRequestHandler):
     timeout = 10
     def log_message(self, *a): pass
     def out(self, code, body, kind='application/json'):
         b = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
-        for k, v in (('Content-Type', kind if kind.startswith('image') else kind + '; charset=utf-8'), ('Content-Length', str(len(b))), ('Cache-Control', 'no-store'), ('X-Frame-Options', 'DENY'), ('Referrer-Policy', 'no-referrer')): self.send_header(k, v)
+        for k, v in (('Content-Type', kind if kind.startswith('image') else kind + '; charset=utf-8'), ('Content-Length', str(len(b))), ('Cache-Control', 'no-store'), ('X-Frame-Options', 'DENY'), ('Referrer-Policy', 'no-referrer'), ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', CSP)): self.send_header(k, v)
         self.end_headers(); self.wfile.write(b)
     def ok(self, need=True):
         if not any(ipaddress.ip_address(self.client_address[0]) in n for n in NETS): self.out(403, {'error': 'Not allowed'}); return False
@@ -1324,6 +1389,7 @@ class H(http.server.BaseHTTPRequestHandler):
             if not ctx.phone: self.out(401, {'error': 'Wrong key'}); return False
             if not ctx.phone.get('used'):
                 with lock: ctx.phone['used'] = True; save()
+                notify('phone', 'A new phone connected to PC Remote. If that was not you, remove it under More, Phones.', cfg)
         return True
     def pick(self):
         """The page says which PC it is showing. Never fall back to a different PC than the one asked for."""
