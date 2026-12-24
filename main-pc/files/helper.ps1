@@ -19,7 +19,7 @@ function Log($t) {
   Add-Content $f ("{0:yyyy-MM-dd HH:mm:ss}  {1}" -f (Get-Date), $t)
 }
 $Win = @'
-using System; using System.Runtime.InteropServices;
+using System; using System.Runtime.InteropServices; using System.Threading;
 namespace PCR {
   [StructLayout(LayoutKind.Sequential)] public struct MI { public int dx, dy; public uint data, flags, time; public IntPtr extra; }
   [StructLayout(LayoutKind.Sequential)] public struct KI { public ushort vk, scan; public uint flags, time; public IntPtr extra; }
@@ -30,9 +30,30 @@ namespace PCR {
     static void Go(params INPUT[] a) { SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))); }
     static INPUT Ms(uint f, int x, int y, int d) { INPUT i = new INPUT(); i.type = 0; i.u.m.dx = x; i.u.m.dy = y; i.u.m.data = unchecked((uint)d); i.u.m.flags = f; return i; }
     static INPUT Kb(ushort v, ushort s, uint f) { INPUT i = new INPUT(); i.type = 1; i.u.k.vk = v; i.u.k.scan = s; i.u.k.flags = f; return i; }
-    public static void Move(int x, int y) { Go(Ms(1, x, y, 0)); }
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+    // Movement arrives in bursts, so a small thread glides the pointer between them.
+    static readonly object L = new object(); static double rx, ry; static bool gliding, held; static DateTime last = DateTime.UtcNow;
+    static void Step(double f) {
+      int x = (int)Math.Round(rx * f), y = (int)Math.Round(ry * f);
+      if (x == 0 && y == 0) { x = Math.Sign((int)Math.Round(rx)); y = Math.Sign((int)Math.Round(ry)); }
+      rx -= x; ry -= y; if (x != 0 || y != 0) Go(Ms(1, x, y, 0));
+    }
+    static void Glide() {
+      timeBeginPeriod(1);
+      try { while (true) { lock (L) { if (Math.Abs(rx) < 1 && Math.Abs(ry) < 1) { gliding = false; return; } Step(0.35); } Thread.Sleep(7); } }
+      finally { timeEndPeriod(1); }
+    }
+    public static void Move(int x, int y) {
+      lock (L) { last = DateTime.UtcNow; rx += x; ry += y; if (gliding) return; gliding = true; }
+      Thread t = new Thread(Glide); t.IsBackground = true; t.Start();
+    }
+    static void Settle() { lock (L) { last = DateTime.UtcNow; Step(1.0); } }
+    public static void Hold(bool down) { Settle(); if (down != held) { held = down; Go(Ms(down ? 2u : 4u, 0, 0, 0)); } }
+    // If the phone drops out while dragging, let go of the button.
+    public static void LetGo() { if (held && (DateTime.UtcNow - last).TotalSeconds > 8) Hold(false); }
     public static void Scroll(int d) { Go(Ms(0x800, 0, 0, d)); }
-    public static void Click(bool right) { if (right) Go(Ms(8,0,0,0), Ms(16,0,0,0)); else Go(Ms(2,0,0,0), Ms(4,0,0,0)); }
+    public static void Click(bool right) { Hold(false); if (right) Go(Ms(8,0,0,0), Ms(16,0,0,0)); else Go(Ms(2,0,0,0), Ms(4,0,0,0)); }
     public static void Key(ushort v) { uint e = (v >= 0x21 && v <= 0x28) ? 1u : 0u; Go(Kb(v,0,e), Kb(v,0,e|2)); }
     public static void Text(string s) { foreach (char c in s) Go(Kb(0,c,4), Kb(0,c,6)); }
   }
@@ -182,6 +203,8 @@ function Do-Input($events) {
     switch ([string]$e.t) {
       'm' { [PCR.In]::Move((Clamp $e.x 2000), (Clamp $e.y 2000)) }
       's' { [PCR.In]::Scroll((Clamp $e.y 1200)) }
+      'd' { [PCR.In]::Hold($true) }
+      'u' { [PCR.In]::Hold($false) }
       'c' { [PCR.In]::Click(([string]$e.b -eq 'r')) }
       'k' { if ($Keys.ContainsKey([string]$e.k)) { [PCR.In]::Key($Keys[[string]$e.k]) } }
       'w' { $t = [string]$e.w; if ($t.Length -gt 500) { $t = $t.Substring(0, 500) }; [PCR.In]::Text(($t -replace '[\x00-\x1f]', ' ')) }
@@ -359,6 +382,7 @@ while ($true) {
         $waiting.Remove($w); try { Handle $w.C } catch { Log "request error: $_" } finally { $w.C.Close() }
       } elseif (((Get-Date) - $w.T).TotalSeconds -gt 10) { $waiting.Remove($w); $w.C.Close() }
     }
+    if (-not $Test) { [PCR.In]::LetGo() }
     Run-Restart; Run-Night; Run-Pending; Watch-Downloads
   } catch { Log "loop error: $_" }
   Start-Sleep -Milliseconds $(if (((Get-Date) - $script:LastInput).TotalSeconds -lt 3) { 5 } else { 60 })

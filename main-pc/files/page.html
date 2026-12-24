@@ -20,6 +20,7 @@ input[type=range]{width:100%;height:44px;accent-color:#74d99f;margin:0}
 #pad{flex:1;min-height:160px;background:#252c34;border-radius:16px;touch-action:none;display:grid;place-items:center;text-align:center;color:#a3afbb;padding:16px;user-select:none;-webkit-user-select:none}
 #keys{display:grid;grid-template-columns:repeat(5,1fr);gap:8px}#keys button{padding:6px;min-height:48px;font-size:15px}
 #mic.rec{background:#8a2f2f;font-weight:600}
+html{-webkit-text-size-adjust:100%}*{touch-action:manipulation}#pad{touch-action:none;-webkit-touch-callout:none}#pad.drag{background:#2c4a3b}button{-webkit-user-select:none;user-select:none}
 </style></head><body>
 <h1 id="name">PC Remote</h1><p id="state" role="status">Connecting...</p>
 <button class="main" id="wake" style="width:100%;margin-top:16px;display:none">Turn on</button>
@@ -39,8 +40,8 @@ input[type=range]{width:100%;height:44px;accent-color:#74d99f;margin:0}
 <div class="g"><button type="button" id="cancel">Cancel</button><button type="button" class="main" id="save">Save</button></div><button type="button" class="quiet" id="del">Delete this button</button></form></dialog>
 <dialog id="tp"><div style="display:flex;justify-content:space-between;align-items:center"><h1 style="font-size:20px">Trackpad</h1><button id="tpx">Close</button></div>
 <form id="pinf"><p>Enter your trackpad PIN</p><div style="display:flex;gap:8px"><input type="password" id="pin" inputmode="numeric" maxlength="12" autocomplete="off" aria-label="PIN" style="font:inherit;flex:1;min-width:0;padding:12px;border-radius:10px;border:1px solid #4a5561;background:#1c2127;color:inherit"><button class="main">Unlock</button></div><p id="pine" role="alert"></p></form>
-<div id="pad">Slide to move, tap to click.<br>Two fingers: slide to scroll, tap to right-click.</div>
-<div id="tk"><form id="tf" style="display:flex;gap:8px;margin-bottom:8px"><input type="text" id="tt" maxlength="500" placeholder="Type here, then Send" aria-label="Text to type on your PC" autocomplete="off"><button class="main" style="flex:none">Send</button></form>
+<div id="pad">Slide to move, tap to click.<br>Hold, then slide to drag.<br>Two fingers: slide to scroll, tap to right-click.</div>
+<div id="tk"><div class="g" style="margin-bottom:8px"><button id="lb">Left click</button><button id="rb">Right click</button></div><label style="min-height:40px;margin-bottom:6px">Speed<input type="range" id="spd" min="0.4" max="2.5" step="0.1" style="height:40px"></label><form id="tf" style="display:flex;gap:8px;margin-bottom:8px"><input type="text" id="tt" maxlength="500" placeholder="Type here, then Send" aria-label="Text to type on your PC" autocomplete="off"><button class="main" style="flex:none">Send</button></form>
 <div id="keys"><button data-k="esc">Esc</button><button data-k="tab">Tab</button><button data-k="up" aria-label="Up">&#8593;</button><button data-k="back">Delete</button><button data-k="enter">Enter</button><button data-w="f" aria-label="Full screen, the F key">Full</button><button data-k="left" aria-label="Left">&#8592;</button><button data-k="down" aria-label="Down">&#8595;</button><button data-k="right" aria-label="Right">&#8594;</button><button data-k="space">Space</button></div></div></dialog>
 <div id="msg" role="alert"></div>
 <script>
@@ -99,17 +100,27 @@ $('#cu').onclick=()=>copy(location.origin+'/api/ask','Address copied.');$('#ck')
 $('#sta').onclick=()=>post('testalert',{});
 $('#night').onclick=()=>confirm('Close your apps and shut down?')&&post('action',{action:'night'});
 let vt;$('#vol').oninput=()=>{drag=true;$('#vt').textContent='Volume '+$('#vol').value+'%'};$('#vol').onchange=async()=>{try{await api('volume',{level:+$('#vol').value})}catch(e){say(e.message)}clearTimeout(vt);vt=setTimeout(()=>drag=false,2500)};
-// Trackpad: one request at a time, movement in between is added up.
-let tok='',q=[],mx=0,my=0,sy=0,sending=false;
+// Trackpad: movement can overlap in flight because it only adds up; clicks and keys wait their turn.
+let tok='',q=[],mx=0,my=0,sy=0,fly=0,solo=false,speed=1;try{speed=+localStorage.getItem('sp')||1}catch(e){}
 function lockPad(m){tok='';$('#pinf').style.display='';$('#pad').style.display=$('#tk').style.display='none';$('#pine').textContent=m||'';$('#pin').value=''}
 $('#tpo').onclick=()=>{if(!S||!S.online)return say('Turn your main PC on first.');if(!S.pin)return say('On your PC, run "5 - Set trackpad PIN" first.');if(!tok)lockPad();$('#tp').showModal()};$('#tpx').onclick=()=>$('#tp').close();
 $('#pinf').onsubmit=async e=>{e.preventDefault();try{tok=(await api('unlock',{pin:$('#pin').value})).token;$('#pinf').style.display='none';$('#pad').style.display='';$('#tk').style.display=''}catch(x){lockPad(x.message)}};
-async function pump(){if(sending||!tok)return;const ev=q.splice(0,30);const x=Math.round(mx),y=Math.round(my),s=Math.round(sy);if(x||y){ev.unshift({t:'m',x,y});mx-=x;my-=y}if(s){ev.push({t:'s',y:s});sy-=s}if(!ev.length)return;
- sending=true;try{await api('input',{token:tok,ev})}catch(e){q=[];mx=my=sy=0;/PIN/.test(e.message)?lockPad(e.message):say(e.message)}sending=false;pump()}
-const send=e=>{q.push(e);pump()},pts=new Map();let moved=0,maxp=0,t0=0;const pad=$('#pad');
-pad.onpointerdown=e=>{pad.setPointerCapture(e.pointerId);if(!pts.size){moved=0;maxp=0;t0=Date.now()}pts.set(e.pointerId,[e.clientX,e.clientY]);maxp=Math.max(maxp,pts.size)};
-pad.onpointermove=e=>{const o=pts.get(e.pointerId);if(!o)return;const dx=e.clientX-o[0],dy=e.clientY-o[1];pts.set(e.pointerId,[e.clientX,e.clientY]);moved+=Math.abs(dx)+Math.abs(dy);if(moved<6)return;if(pts.size>1)sy+=dy*3;else if(maxp<2){const k=1.4+Math.min(2,Math.hypot(dx,dy)/12);mx+=dx*k;my+=dy*k}pump()};
-pad.onpointerup=e=>{pts.delete(e.pointerId);if(!pts.size&&moved<10&&Date.now()-t0<350)send({t:'c',b:maxp>1?'r':'l'})};pad.onpointercancel=e=>pts.delete(e.pointerId);
+async function pump(){if(!tok||solo)return;const x=Math.round(mx),y=Math.round(my),s=Math.round(sy),o=q.length>0;if(!x&&!y&&!s&&!o)return;if(fly>=(o?1:3))return;
+ const ev=[];if(x||y){ev.push({t:'m',x,y});mx-=x;my-=y}if(s){ev.push({t:'s',y:s});sy-=s}ev.push(...q.splice(0,30));fly++;solo=o;
+ try{await api('input',{token:tok,ev})}catch(e){q=[];mx=my=sy=0;/PIN/.test(e.message)?lockPad(e.message):say(e.message)}fly--;if(o)solo=false;pump()}
+const send=e=>{q.push(e);pump()},pts=new Map(),pad=$('#pad');let moved=0,maxp=0,t0=0,ht=0,drag2=false,alive=0,vy=0,lastT=0,coast=0,raf=0;
+const flush=()=>{raf=0;pump()},soon=()=>{if(!raf)raf=requestAnimationFrame(flush)};
+function endDrag(){clearTimeout(ht);clearInterval(alive);if(drag2){drag2=false;pad.classList.remove('drag');send({t:'u'})}}
+pad.onpointerdown=e=>{e.preventDefault();pad.setPointerCapture(e.pointerId);cancelAnimationFrame(coast);if(!pts.size){moved=0;maxp=0;vy=0;t0=Date.now();clearTimeout(ht);
+  ht=setTimeout(()=>{if(pts.size==1&&maxp==1&&moved<8){drag2=true;pad.classList.add('drag');send({t:'d'});alive=setInterval(()=>send({t:'m',x:0,y:0}),3000)}},380)}
+ pts.set(e.pointerId,[e.clientX,e.clientY]);maxp=Math.max(maxp,pts.size);if(maxp>1)clearTimeout(ht)};
+pad.onpointermove=e=>{const o=pts.get(e.pointerId);if(!o)return;const dx=e.clientX-o[0],dy=e.clientY-o[1];pts.set(e.pointerId,[e.clientX,e.clientY]);moved+=Math.hypot(dx,dy);if(moved<4)return;
+ if(pts.size>1&&!drag2){const n=performance.now(),d=dy*2.4/pts.size;sy+=d;vy=vy*.7+d*.3;lastT=n}else if(maxp<2||drag2){const k=speed*(1.3+Math.min(2.2,Math.hypot(dx,dy)/9));mx+=dx*k;my+=dy*k}soon()};
+pad.onpointerup=e=>{pts.delete(e.pointerId);if(pts.size)return;clearTimeout(ht);if(drag2)return endDrag();
+ if(moved<10&&Date.now()-t0<350)send({t:'c',b:maxp>1?'r':'l'});else if(maxp>1&&performance.now()-lastT<60){const go=()=>{vy*=.94;if(Math.abs(vy)<.4)return;sy+=vy;pump();coast=requestAnimationFrame(go)};go()}};
+pad.onpointercancel=e=>{pts.delete(e.pointerId);if(!pts.size)endDrag()};$('#tp').addEventListener('close',()=>{pts.clear();endDrag();cancelAnimationFrame(coast)});
+for(const n of ['touchstart','touchend'])pad.addEventListener(n,e=>e.preventDefault(),{passive:false});pad.oncontextmenu=e=>e.preventDefault();
+$('#spd').value=speed;$('#spd').oninput=()=>{speed=+$('#spd').value;try{localStorage.setItem('sp',speed)}catch(e){}};$('#lb').onclick=()=>send({t:'c',b:'l'});$('#rb').onclick=()=>send({t:'c',b:'r'});
 $('#tf').onsubmit=e=>{e.preventDefault();const w=$('#tt').value;if(w){send({t:'w',w});$('#tt').value=''}};
 document.querySelectorAll('#keys button').forEach(b=>b.onclick=()=>send(b.dataset.k?{t:'k',k:b.dataset.k}:{t:'w',w:b.dataset.w}));
 load();setInterval(()=>document.hidden||load(),2500);
