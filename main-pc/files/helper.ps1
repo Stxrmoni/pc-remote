@@ -173,6 +173,58 @@ namespace PCR {
       }, IntPtr.Zero);
       return r;
     }
+    [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rt, B; }
+    [StructLayout(LayoutKind.Sequential)] struct MI { public int cb; public R mon, work; public uint f; }
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+    [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MI i);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out R r);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out R r, int n);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int t, uint f);
+    public static int[] Where(long hl) { R r; GetWindowRect(new IntPtr(hl), out r); return new int[] { r.L, r.T, r.Rt, r.B }; }
+    public static bool Front(long hl) {
+      IntPtr h = new IntPtr(hl); SetForegroundWindow(h);
+      if (GetForegroundWindow() != h) { ShowWindow(h, 6); ShowWindow(h, 9); SetForegroundWindow(h); }  // Windows only lets a restored window jump to the front
+      return GetForegroundWindow() == h;
+    }
+    public static void Arrange(long hl, string how) {
+      IntPtr h = new IntPtr(hl);
+      if (how == "minimize") { ShowWindow(h, 6); return; }
+      ShowWindow(h, 9); if (how == "focus") { Front(hl); return; }
+      if (how == "maximize") { ShowWindow(h, 3); Front(hl); return; }
+      MI m = new MI(); m.cb = Marshal.SizeOf(typeof(MI)); GetMonitorInfo(MonitorFromWindow(h, 2), ref m);
+      int x = m.work.L, y = m.work.T, w = m.work.Rt - x, t = m.work.B - y;
+      if (how == "left" || how == "right") { if (how == "right") x += w / 2; w /= 2; }
+      else if (how == "top" || how == "bottom") { if (how == "bottom") y += t / 2; t /= 2; }
+      else if (how == "center") { x += w / 6; y += t / 8; w = w * 2 / 3; t = t * 3 / 4; }
+      else return;
+      R a, b; GetWindowRect(h, out a);  // windows have a see-through edge, so allow for it
+      if (DwmGetWindowAttribute(h, 9, out b, 16) == 0) { x -= b.L - a.L; y -= b.T - a.T; w += (b.L - a.L) + (a.Rt - b.Rt); t += (b.T - a.T) + (a.B - b.B); }
+      SetWindowPos(h, IntPtr.Zero, x, y, w, t, 0x0004); Front(hl);
+    }
+    // Looks for files by name. Gives up after a set time, and never follows links to other places.
+    public static List<string> Find(string[] roots, string[] want, string[] ext, int ms, int max) {
+      List<string> r = new List<string>(); Queue<string> q = new Queue<string>(); HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+      foreach (string s in roots) if (s.Length > 0 && seen.Add(s)) q.Enqueue(s);
+      System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+      while (q.Count > 0 && sw.ElapsedMilliseconds < ms && r.Count < max) {
+        string d = q.Dequeue();
+        try {
+          foreach (System.IO.FileSystemInfo f in new System.IO.DirectoryInfo(d).EnumerateFileSystemInfos()) {
+            if (sw.ElapsedMilliseconds > ms) break;
+            System.IO.FileAttributes at = f.Attributes; string n = f.Name;
+            if ((at & (System.IO.FileAttributes.Hidden | System.IO.FileAttributes.System)) != 0 || n[0] == '.' || n[0] == '~') continue;
+            if ((at & System.IO.FileAttributes.Directory) != 0) { if ((at & System.IO.FileAttributes.ReparsePoint) == 0 || (int)at > 0x20000) { if (n != "node_modules" && seen.Add(f.FullName)) q.Enqueue(f.FullName); } continue; }
+            bool ok = ext.Length == 0; foreach (string e in ext) if (n.EndsWith(e, StringComparison.OrdinalIgnoreCase)) ok = true;
+            foreach (string w in want) if (n.IndexOf(w, StringComparison.OrdinalIgnoreCase) < 0) ok = false;
+            if (ok) { r.Add(f.LastWriteTimeUtc.Ticks + "\t" + f.FullName); if (r.Count >= max) break; }
+          }
+        } catch (Exception) { }
+      }
+      return r;
+    }
     public static bool Close(long h) { return PostMessage(new IntPtr(h), 0x10, IntPtr.Zero, IntPtr.Zero); }
     public static long Written(IntPtr p) { IO c; return GetProcessIoCounters(p, out c) ? (long)c.wb : -1; }
   }
@@ -375,6 +427,115 @@ function Close-App([string]$id, [bool]$force) {
   }
   if ($force) { Log "closed $($a.name) (forced)"; Tell "$($a.name) was closed from a phone." } else { Log "asked $($a.name) to close"; Tell "A phone asked $($a.name) to close." }
   @{ ok=$true; name=$a.name }
+}
+# ---- Bigger AI control. A fixed list of jobs, and none of them can delete, move or replace anything.
+$Folders = @{ desktop='Desktop'; documents='MyDocuments'; pictures='MyPictures'; videos='MyVideos'; music='MyMusic' }
+function Get-Place([string]$n) {
+  if ($n -eq 'downloads') { return $DlDir }
+  if ($n -eq 'screenshots') { return (Join-Path (Get-Place 'pictures') 'Screenshots') }
+  if (-not $Folders.ContainsKey($n)) { throw "I don't know that folder." }
+  if ($Test) { return (Join-Path $Dir "home/$n") }
+  [Environment]::GetFolderPath($Folders[$n])
+}
+# Tools that could be used to remove things are left out. Approve one by hand if you want it.
+$NotSmart = 'uninstall|\bremove|\breset|recovery|registry|regedit|command prompt|powershell|terminal|\bcmd\b|\bbash\b|\bwsl\b|ubuntu|debian|\bdisk|defragment|format|clean|installer|\bsetup\b|^run$|event viewer|management|^services$|scheduler|system configuration|policy|component|odbc|iscsi|erase|shred|wipe|backup|restore'
+$script:Start = $null; $script:StartAt = (Get-Date).AddDays(-1); $script:Found = @{}
+function Get-Installed {
+  if ($null -eq $script:Start -or ((Get-Date) - $script:StartAt).TotalMinutes -gt 30) {
+    $l = if ($Test) { @(Get-Content (Join-Path $Dir 'fake-installed.txt') -ErrorAction SilentlyContinue | ForEach-Object { $n, $i = $_ -split '\|'; @{ Name=$n; AppID=$i } }) } else { @(Get-StartApps) }
+    $script:Start = @($l | Where-Object { $_.Name -and $_.Name -notmatch $NotSmart -and $_.AppID -notmatch '^https?:|["\r\n]' }); $script:StartAt = Get-Date
+  }
+  $script:Start
+}
+$Kinds = @{ picture=@('.jpg','.jpeg','.png','.gif','.webp','.bmp','.heic'); video=@('.mp4','.mov','.mkv','.webm','.avi'); audio=@('.mp3','.wav','.flac','.m4a','.ogg'); pdf=@('.pdf'); document=@('.pdf','.docx','.doc','.txt','.rtf','.odt','.md','.xlsx','.xls','.csv','.pptx','.ppt'); any=@() }
+# Only plain files open by themselves. Anything that could run, such as a program or script, is shown in its folder instead.
+$Safe = $Kinds.picture + $Kinds.video + $Kinds.audio + $Kinds.document + @('.blend','.rbxl','.rbxlx','.stl','.3mf','.psd','.zip')
+$Pages = @{ settings=''; display='display'; sound='sound'; bluetooth='bluetooth'; wifi='network-wifi'; network='network'; background='personalization-background'; colours='colors'; themes='themes'; 'night light'='nightlight'; notifications='notifications'; power='powersleep'; storage='storagesense'; mouse='mousetouchpad'; keyboard='typing'; printers='printers'; updates='windowsupdate'; 'default apps'='defaultapps'; apps='appsfeatures'; startup='startupapps'; time='dateandtime'; language='regionlanguage'; privacy='privacy'; gaming='gaming-gamebar'; 'game mode'='gaming-gamemode'; taskbar='taskbar'; 'lock screen'='lockscreen'; accessibility='easeofaccess-display'; about='about'; vpn='network-vpn'; camera='privacy-webcam'; microphone='privacy-microphone' }
+function Test-TextBox {
+  # Typing somewhere that is not a text box can trigger shortcuts, and some shortcuts delete things.
+  try {
+    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    $f = [Windows.Automation.AutomationElement]::FocusedElement; if (-not $f) { return 'Click in a text box on your PC first.' }
+    $pn = (Get-Process -Id $f.Current.ProcessId).ProcessName
+    if ($pn -match '^(cmd|powershell|powershell_ise|pwsh|WindowsTerminal|conhost|OpenConsole|wsl|bash|mintty|regedit|mmc|explorer)$') { return "I don't type into that kind of window." }
+    $o = $null; $v = $f.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$o); $ro = if ($v) { $o.Current.IsReadOnly } else { $true }
+    $k = $f.Current.ControlType; $t = $null; $hasText = $f.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$t)
+    if ($v -and $ro) { return 'Click in a text box on your PC first.' }
+    if (-not ($k -eq [Windows.Automation.ControlType]::Edit -or ($k -eq [Windows.Automation.ControlType]::Document -and ($v -or $pn -match '^(notepad|winword|wordpad)$')))) { return 'Click in a text box on your PC first.' }
+    # Typing over selected text would replace it.
+    if ($hasText) { foreach ($r in @($t.GetSelection())) { if ($r.GetText(2)) { return 'Some text is selected, and typing would replace it. Click once in the box first.' } } }
+    return ''
+  } catch { Log "text box check: $_"; return 'I could not tell if a text box is ready, so I did not type.' }
+}
+function Invoke-Smart($b) {
+  if (-not (Test-Path $ScreenFile)) { throw 'Allow screen viewing on that PC first, with "5 - Set trackpad PIN".' }
+  $n = ([string]$b.name).Trim(); $how = [string]$b.how
+  switch ([string]$b.do) {
+    'apps' { return @{ apps=[object[]]@(Get-Installed | ForEach-Object { @{ id=[string]$_.AppID; name=[string]$_.Name } }) } }
+    'app' {
+      $a = @(Get-Installed | Where-Object { $_.AppID -ceq $n })[0]; if (-not $a) { throw 'I can not find that app.' }
+      if ($Test) { Log "TEST smart app $($a.Name)" } else { Start-Process explorer.exe ('"shell:AppsFolder\' + $a.AppID + '"') }; return @{ say="Opened $($a.Name)." }
+    }
+    'find' {
+      if (-not ('PCR.Wnd' -as [type])) { Add-Type -TypeDefinition $WndCode }
+      $ext = $Kinds[$how]; if ($null -eq $ext) { $ext = @() }
+      $roots = @(if ($b.place) { Get-Place ([string]$b.place) } else { foreach ($x in 'desktop','documents','downloads','pictures','videos','music') { Get-Place $x } }) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+      $want = @($n -split '\s+' | Where-Object { $_ } | Select-Object -First 8)
+      $hits = @([PCR.Wnd]::Find([string[]]@($roots), [string[]]$want, [string[]]$ext, 2500, 3000) | ForEach-Object { $t, $f = $_ -split "`t", 2; [pscustomobject]@{ T=[long]$t; F=$f; L=[IO.Path]::GetFileName($f).Length } })
+      $hits = @(if ($b.latest) { $hits | Sort-Object T -Descending } else { $hits | Sort-Object L, @{ Expression='T'; Descending=$true } }) | Select-Object -First 5
+      $script:Found = @{}; $k = 0
+      return @{ files=[object[]]@($hits | ForEach-Object { $k++; $id = "f$k-$([Math]::Abs($_.F.GetHashCode()))"; $script:Found[$id] = $_.F; @{ id=$id; name=[IO.Path]::GetFileName($_.F); folder=[IO.Path]::GetFileName([IO.Path]::GetDirectoryName($_.F)) } }) }
+    }
+    'file' {
+      $f = $script:Found[$n]; if (-not $f -or -not (Test-Path -LiteralPath $f)) { throw 'Search for that file again.' }
+      $leaf = [IO.Path]::GetFileName($f)
+      if ($Safe -contains [IO.Path]::GetExtension($f).ToLower()) {
+        if ($Test) { Log "TEST file $leaf" } else { $i = New-Object Diagnostics.ProcessStartInfo $f; $i.UseShellExecute = $true; [void][Diagnostics.Process]::Start($i) }; return @{ say="Opened $leaf." }
+      }
+      if ($Test) { Log "TEST show $leaf" } else { Start-Process explorer.exe ('/select,"' + $f + '"') }; return @{ say="$leaf could run something, so I only showed you where it is." }
+    }
+    'folder' {
+      $d = Get-Place $n; if (-not (Test-Path -LiteralPath $d)) { throw "That folder isn't there." }
+      if ($Test) { Log "TEST folder $n" } else { Start-Process explorer.exe ('"' + $d + '"') }; return @{ say="Opened $n." }
+    }
+    'newfolder' {
+      if (-not $n) { throw 'What should the folder be called?' }
+      $d = Join-Path (Get-Place $(if ($b.place) { [string]$b.place } else { 'documents' })) ((Get-SafeName $n) -replace '\.+$', '')
+      if (Test-Path -LiteralPath $d) { throw 'There is already something with that name, so I left it alone.' }
+      [void][IO.Directory]::CreateDirectory($d); return @{ say="Made a folder called $([IO.Path]::GetFileName($d))." }
+    }
+    'note' {
+      $t = [string]$b.text; if ($t.Length -gt 5000) { throw 'That note is too long.' }
+      $s = (Get-SafeName $(if ($n) { $n } else { "Note $(Get-Date -Format 'yyyy-MM-dd HH.mm')" })) -replace '\.txt$', ''
+      $d = Get-Place $(if ($b.place) { [string]$b.place } else { 'documents' }); [void][IO.Directory]::CreateDirectory($d)
+      # CreateNew fails if the name is taken, so an existing file can never be written over.
+      for ($i = 1; $i -le 50; $i++) {
+        $f = Join-Path $d "$s$(if ($i -gt 1) { " ($i)" }).txt"; if (Test-Path -LiteralPath $f) { continue }
+        $o = [IO.File]::Open($f, 'CreateNew', 'Write'); try { $x = (New-Object Text.UTF8Encoding $true).GetPreamble() + [Text.Encoding]::UTF8.GetBytes(($t -replace '\r?\n', "`r`n")); $o.Write($x, 0, $x.Length) } finally { $o.Close() }
+        if (-not $Test) { $i2 = New-Object Diagnostics.ProcessStartInfo $f; $i2.UseShellExecute = $true; [void][Diagnostics.Process]::Start($i2) }
+        return @{ say="Made a note called $([IO.Path]::GetFileNameWithoutExtension($f))." }
+      }
+      throw 'There are too many notes with that name.'
+    }
+    'window' {
+      if ('focus','minimize','maximize','left','right','top','bottom','center' -notcontains $how) { throw "I can't do that to a window." }
+      if ($Test) { Log "TEST window $n $how"; return @{ ok=$true } }
+      $r = Get-Running; if ($n -eq '*') { foreach ($a in $r.Values) { foreach ($h in $a.wins) { [PCR.Wnd]::Arrange($h, 'minimize') } }; return @{ ok=$true } }
+      if (-not $r.Contains($n) -or -not $r[$n].wins.Count) { throw 'That app has no window open.' }
+      [PCR.Wnd]::Arrange($r[$n].wins[0], $how); return @{ ok=$true }
+    }
+    'page' {
+      if (-not $Pages.ContainsKey($n)) { throw "I don't know that settings page." }
+      if ($Test) { Log "TEST page $n" } else { Start-Process "ms-settings:$($Pages[$n])" }; return @{ say=$(if ($n -eq 'settings') { 'Opened Settings.' } else { "Opened $n settings." }) }
+    }
+    'type' {
+      $t = ([string]$b.text) -replace '[\x00-\x1f\x7f]', ' '; if (-not $t.Trim() -or $t.Length -gt 500) { throw 'I can type up to 500 letters.' }
+      if ($Test) { $m = $(if (Test-Path (Join-Path $Dir 'fake-textbox.txt')) { '' } else { 'Click in a text box on your PC first.' }) } else { $m = Test-TextBox }
+      if ($m) { throw $m }
+      if ($Test) { Log "TEST type $($t.Length)" } else { [PCR.In]::Text($t) }; Tell 'PC Remote typed something for you.'; return @{ say='Typed it.' }
+    }
+  }
+  throw "I can't do that."
 }
 # ---- Send to PC: a link opens, text goes on the clipboard, files are saved but never opened.
 $InDir = Join-Path $DlDir 'From phone'; $script:Up = @{}; $script:UpDone = @{}; $MaxFile = 2gb
@@ -665,6 +826,10 @@ function Handle($client) {
   if ($method -eq 'POST' -and $path -eq '/api/open') {
     try { Send-Json $s 200 @{ open=[object[]]@((Get-Running).Values | ForEach-Object { @{ id=$_.id; name=$_.name; hidden=$_.hidden } }) } }
     catch { Log "open list: $_"; Send-Json $s 400 @{ error='That PC could not list its open apps.' } }
+    return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/do') {
+    try { Send-Json $s 200 (Invoke-Smart $body) } catch { $m = [string]$_.Exception.Message; Log "smart $($body.do): $m"; Send-Json $s 400 @{ error=$(if ($m.Length -lt 130 -and $m -match "^(I |I'|That|There|Allow|Click|Some|Search|What)") { $m } else { 'That PC could not do it.' }) } }
     return
   }
   if ($method -eq 'POST' -and $path -eq '/api/close') {

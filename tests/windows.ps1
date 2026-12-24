@@ -69,16 +69,33 @@ try {
   $l = @(((Api 'status').Content | ConvertFrom-Json).loading); Check 'sees downloads, not left-overs' ($l.Count -eq 2 -and $l[0].name -eq 'Portal 2' -and $l[1].from -eq 'Browser') (($l | ForEach-Object { $_.name }) -join ', ')
   $hold.Close(); Remove-Item (Join-Path $HOME 'Downloads\*.crdownload'); [IO.File]::WriteAllText($acf, $m.Replace('FLAG', '4')); Start-Sleep 13
   $s2 = (Api 'status').Content | ConvertFrom-Json; Check 'notices a finished game' (@($s2.loading).Count -eq 0 -and $s2.downloads -gt $was) "$was to $($s2.downloads)"
+  # Bigger AI control
+  function Smart($b) { try { (Api 'do' $b).Content | ConvertFrom-Json } catch { $r = New-Object IO.StreamReader $_.Exception.Response.GetResponseStream(); $r.ReadToEnd() | ConvertFrom-Json } }
+  $docs = [Environment]::GetFolderPath('MyDocuments'); $keep = Join-Path $docs 'keepme.txt'; Set-Content $keep 'KEEP'; Set-Content (Join-Path $docs 'maths [1] homework.txt') 'x'; Set-Content (Join-Path $docs 'danger.bat') "del `"$keep`""
+  $al = (Smart @{ do='apps' }).apps; Check 'lists installed apps, minus risky ones' ($al.Count -gt 3 -and -not ($al | Where-Object { $_.name -match 'PowerShell|Command Prompt|Registry|Disk Cleanup|Uninstall' })) "$($al.Count): $((($al | Select-Object -First 5) | ForEach-Object { $_.name }) -join ', ')"
+  $f = (Smart @{ do='find'; name='maths homework'; how='any' }).files; Check 'finds a file' ($f.Count -eq 1 -and $f[0].name -eq 'maths [1] homework.txt') $f[0].name
+  $r = Smart @{ do='file'; name=$f[0].id }; Start-Sleep 2; Check 'opens a file with odd letters' ($r.say -match '^Opened' -and [bool](Get-Process notepad -ErrorAction SilentlyContinue)) $r.say
+  $f = (Smart @{ do='find'; name='danger'; how='any' }).files; $r = Smart @{ do='file'; name=$f[0].id }; Start-Sleep 2; Check 'never runs a script' ($r.say -match 'could run' -and (Test-Path $keep)) $r.say
+  $r = Smart @{ do='note'; name='keepme'; text="line 1`nline 2" }; Check 'a note never replaces a file' ((Get-Content $keep) -eq 'KEEP' -and (Test-Path (Join-Path $docs 'keepme (2).txt'))) $r.say
+  Start-Sleep 2; $n = Open-Now | Where-Object { $_.name -match 'Notepad' } | Select-Object -First 1
+  foreach ($h in 'left','right','maximize','minimize','focus') { $r = Smart @{ do='window'; name=$n.id; how=$h }; Start-Sleep 1; $w = (Get-Process notepad | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1); Write-Host "window $h`: $($r.ok) $($r.error)" ; if (-not $r.ok) { Check "window $h" $false $r.error } }
+  Check 'window jobs work' $true
+  $r = Smart @{ do='type'; text='Typed by AI' }; Write-Host "typing into Notepad: $($r.say)$($r.error)"
+  Add-Type -AssemblyName System.Windows.Forms; Start-Sleep 1; Check 'types only into a text box' ($r.say -eq 'Typed it.') "$($r.say)$($r.error)"
+  [Windows.Forms.SendKeys]::SendWait('^a'); Start-Sleep 1; $r = Smart @{ do='type'; text='x' }; Check 'will not type over selected text' ($r.error -match 'selected') "$($r.say)$($r.error)"
+  $r = Smart @{ do='window'; name='*'; how='minimize' }; Start-Sleep 1; $r = Smart @{ do='type'; text='x' }; Check 'will not type at the desktop' ([bool]$r.error) $r.error
+  $r = Smart @{ do='page'; name='sound' }; Check 'opens a settings page' ($r.say -match 'sound') "$($r.say)$($r.error)"
+  $r = Smart @{ do='delete'; name=$keep }; Check 'has no delete' ([bool]$r.error -and (Test-Path $keep)) $r.error
   # Rubbish requests must be refused without upsetting anything.
   $odd = @('{', '[]', '"x"', 'null', '{"apps":{"a":1}}', '{"apps":[null,5,{"x":1}]}', '{"level":"abc"}', '{"groups":"x"}', '{"token":[1],"ev":7}', '{"action":["shutdown"]}', '{"action":{"a":"restart"}}', '{"url":null}', '{"id":[1,2]}')
   $worst = 0
-  foreach ($q in 'launch','action','volume','groups','unlock','input','play','screen','icon','pair','updatecheck','open','close','send') { foreach ($o in $odd) {
+  foreach ($q in 'launch','action','volume','groups','unlock','input','play','screen','icon','pair','updatecheck','open','close','send','do') { foreach ($o in $odd) {
     if ($q -eq 'action' -and $o -match 'shutdown|restart') { continue }
     try { $null = Invoke-WebRequest "http://127.0.0.1:8765/api/$q" -Method Post -Headers @{ 'X-Key'=$key } -Body $o -UseBasicParsing -TimeoutSec 15 } catch { if (-not $_.Exception.Response) { $worst++; Write-Host "no answer: $q $o" } } } }
   Check 'odd requests all get an answer' ($worst -eq 0) "$worst without"
   Check 'still running afterwards' ((Code 'status') -eq 200)
   Check 'bad link refused' ((Code 'play' @{ url='https://evil.example/' }) -eq 400)
-  $log = Get-Content "$d\log.txt" -Raw; Check 'no errors in the log' ($log -notmatch 'loop error|not available|stopped|icon:|open list:|window list')
+  $log = Get-Content "$d\log.txt" -Raw; Check 'no errors in the log' ($log -notmatch 'loop error|not available|stopped|icon:|open list:|text box check:|window list')
   Write-Host "---- log`n$log"
 } catch { $script:bad++; Write-Host "STOPPED at line $($_.InvocationInfo.ScriptLineNumber): $_"; Get-Content "$d\log.txt" -Tail 15 | Write-Host
 } finally { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }

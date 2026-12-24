@@ -49,7 +49,7 @@ cfg.setdefault('phones', []); cfg.setdefault('phrases', [])
 def phones(): return cfg['phones']
 def P(): return getattr(ctx, 'phone', None) or cfg
 def allowed(d, ph=None): ph = ph or P(); return ph is cfg or d.c['id'] in ph['pcs']
-OWNER = {'/api/settings', '/api/connect', '/api/pair', '/api/forget', '/api/choose', '/api/teach', '/api/groups', '/api/update', '/api/server-restart', '/api/phones'}
+OWNER = {'/api/settings', '/api/connect', '/api/pair', '/api/forget', '/api/choose', '/api/teach', '/api/groups', '/api/update', '/api/server-restart', '/api/phones', '/api/smart', '/api/choice'}
 
 if not cfg.get('ntfy'): cfg['ntfy'] = 'pcremote-' + secrets.token_hex(12)
 
@@ -720,7 +720,7 @@ ACTS = {'turn_on': '', 'shut_down': 'shutdown', 'restart': 'restart', 'done_for_
 ASKS = {'shutdown': 'Shut down {}?', 'restart': 'Restart {}?', 'night': 'Close the apps on {} and shut it down?'}
 def sure(act): return {'say': ASKS[act].format(D().name), 'confirm': act, 'device': D().c['id']}
 PROVIDERS = [  # tried in order; all free
-    {'name': 'Groq', 'url': 'https://api.groq.com/openai/v1', 'model': 'openai/gpt-oss-120b', 'key': 'groq_key', 'strict': True},
+    {'name': 'Groq', 'url': os.environ.get('T_GROQ', 'https://api.groq.com/openai/v1'), 'model': 'openai/gpt-oss-120b', 'key': 'groq_key', 'strict': True},
     {'name': 'OVHcloud', 'url': 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1', 'model': 'Qwen3.8-27B', 'key': None, 'strict': False},
     {'name': 'OVHcloud', 'url': 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1', 'model': 'gpt-oss-120b', 'key': None, 'strict': False},
 ]
@@ -797,7 +797,151 @@ def hear(audio, kind):
         raise ValueError({401: 'Groq did not accept your key.', 429: 'You have hit the free voice limit. Try again in a minute.'}.get(e.code, 'Groq could not understand that recording.'))
     except (OSError, ValueError, KeyError): raise ValueError('Could not reach Groq for voice.')
 
+# ---- Bigger AI control, only for the first phone and the first PC. Every job is on this fixed list and none of them deletes,
+# moves or replaces anything. The AI only sees the request. Matching it to apps and files happens at home.
+JOBS = {'open_app', 'close_app', 'open_folder', 'find_file', 'latest_file', 'window', 'minimize_all', 'settings', 'new_folder', 'new_note', 'type', 'other'}
+PLACES = {'desktop': 'desktop', 'documents': 'documents', 'document': 'documents', 'docs': 'documents', 'downloads': 'downloads', 'download': 'downloads', 'pictures': 'pictures', 'photos': 'pictures', 'videos': 'videos', 'music': 'music', 'screenshots': 'screenshots'}
+KIND = {'picture': 'picture', 'photo': 'picture', 'image': 'picture', 'screenshot': 'picture', 'video': 'video', 'clip': 'video', 'song': 'audio', 'recording': 'audio', 'pdf': 'pdf', 'document': 'document', 'doc': 'document', 'spreadsheet': 'document', 'presentation': 'document', 'file': 'any', 'download': 'any'}
+HOWS = {'focus', 'minimize', 'maximize', 'left', 'right', 'top', 'bottom', 'center'}
+PAGES = {'settings': 'settings', 'windows': 'settings', 'pc': 'settings', 'display': 'display', 'screen': 'display', 'monitor': 'display', 'resolution': 'display', 'sound': 'sound', 'audio': 'sound', 'speaker': 'sound', 'bluetooth': 'bluetooth', 'wifi': 'wifi', 'wi fi': 'wifi', 'network': 'network', 'internet': 'network', 'background': 'background', 'wallpaper': 'background', 'colour': 'colours', 'color': 'colours', 'theme': 'themes', 'themes': 'themes', 'night light': 'night light', 'notification': 'notifications', 'notifications': 'notifications', 'power': 'power', 'sleep': 'power', 'storage': 'storage', 'mouse': 'mouse', 'keyboard': 'keyboard', 'printer': 'printers', 'printers': 'printers', 'update': 'updates', 'updates': 'updates', 'windows update': 'updates', 'default apps': 'default apps', 'apps': 'apps', 'startup': 'startup', 'time': 'time', 'date': 'time', 'language': 'language', 'privacy': 'privacy', 'gaming': 'gaming', 'game mode': 'game mode', 'taskbar': 'taskbar', 'lock screen': 'lock screen', 'accessibility': 'accessibility', 'about': 'about', 'vpn': 'vpn', 'camera': 'camera', 'microphone': 'microphone', 'mic': 'microphone'}
+def smart(): return bool(cfg.get('smart')) and P() is cfg and D() is devs[0]
+def do(job, **k):
+    if not smart(): raise Refused('Bigger AI control is off, or not for this PC.')
+    return newer('do', {'do': job, **k}, timeout=12)
+installed = {'at': 0, 'list': []}
+def pick_app(name):
+    """Find an installed app by name, on this PC rather than online. Returns the best one and any close calls."""
+    if time.time() - installed['at'] > 600: installed.update(list=do('apps')['apps'], at=time.time())
+    w = [x for x in words(name) if x not in ('the', 'my', 'app', 'please', 'a')]; full = ' '.join(w)
+    if not w: return None, []
+    ws = lambda a: words(a['name']); same = [a for a in installed['list'] if ' '.join(ws(a)) == full or ''.join(ws(a)) == ''.join(w)]
+    if same: return same[0], []
+    some = sorted((a for a in installed['list'] if set(w) <= set(ws(a)) or (len(full) > 3 and ''.join(ws(a)).startswith(''.join(w)))), key=lambda a: len(a['name']))
+    return (some[0], []) if len(some) == 1 else (None, some[:4])
+def open_installed(name):
+    a, more = pick_app(name)
+    if a: return do('app', name=a['id'])
+    if more: return {'say': f'Which one? {", ".join(x["name"] for x in more)}.', 'choices': [{'label': x['name'], 'do': 'app', 'name': x['id']} for x in more]}
+def show_files(r, latest=False, what=''):
+    f = r.get('files') or []
+    if not f: return {'say': f'I could not find {what or "that"} in your Desktop, Documents, Downloads, Pictures, Videos or Music.'}
+    if latest or len(f) == 1: return do('file', name=f[0]['id'])
+    return {'say': f'I found {len(f)}. Which one?', 'choices': [{'label': f'{x["name"]} ({x["folder"]})', 'do': 'file', 'name': x['id']} for x in f]}
+def move_window(name, how):
+    got = [a for a in matching(name, open_list()) if not a['hidden']]
+    if not got: return {'say': f'{name.strip().capitalize()} has no window open.'}
+    do('window', name=got[0]['id'], how=how)
+    return {'say': {'focus': 'Switched to {}.', 'minimize': 'Minimised {}.', 'maximize': 'Maximised {}.', 'center': 'Centred {}.'}.get(how, f'Put {{}} on the {how}.' if how in ('left', 'right') else f'Put {{}} at the {how}.').format(got[0]['name'])}
+def ask_type(text):
+    text = re.sub(r'\s+', ' ', text).strip()[:500]
+    return {'say': f'Type this where the cursor is on {D().name}? "{text}"', 'confirm': 'type:' + text, 'device': D().c['id']} if text else {'say': 'What should I type?'}
+def place_in(t): m = re.search(r' (?:on|in|to|into|from) (?:the |my )?(' + '|'.join(PLACES) + r')(?: folder)? ', t); return PLACES[m[1]] if m else ''
+def smart_quick(text):
+    """Common requests for the bigger control, done without the AI."""
+    raw = re.sub(r'\s+', ' ', text).strip(); t = ' ' + ' '.join(words(raw)) + ' '
+    raw = re.sub(r'^(?:(?:please|can you|could you|hey|ok|okay)[, ]+)+', '', raw, flags=re.I)
+    m = re.match(r'type(?: out| in)?[: ]+(.+)$', raw, re.I)
+    if m: return ask_type(re.sub(r'^["\u201c](.*)["\u201d]$', r'\1', m[1]))
+    m = re.match(r'(?:make|create|write|start|add|take|new)(?: me)?(?: a| an)?(?: new| quick)?(?: text)? (?:note|text file)\b(.*)$', raw, re.I)
+    if m:
+        rest = m[1]; x = re.search(r'(?:\bsaying|\bthat says|\bwith the text|\bto say|:)\s*(.+)$', rest, re.I); body = x[1] if x else ''; head = rest[:x.start()] if x else rest
+        n = re.search(r'\b(?:called|named|titled)\s+(.+?)(?=\s+(?:on|in)\s+(?:my |the )?(?:desktop|documents|downloads)\b|$)', head, re.I)
+        if not x and not n and head.strip(): body = re.sub(r'^\s*(?:about|to|that)?\s*', '', head)
+        return do('note', name=(n[1] if n else '').strip(' ,.'), text=body.strip(), place=place_in(' ' + norm(head) + ' '))
+    m = re.match(r'(?:make|create|add|new)(?: me)?(?: a| an)?(?: new)? folder(?: on (?:my |the )?desktop| in (?:my |the )?\w+)?(?: (?:called|named))?\s*(.*?)(?:\s+(?:on|in)\s+(?:my |the )?(?:desktop|documents|downloads|pictures|videos|music)(?: folder)?)?[.!]?$', raw, re.I)
+    if m: return do('newfolder', name=m[1].strip(' ,."'), place=place_in(t))
+    if re.search(r' (don t|dont|do not|never|when|once|if|unless|until) ', t): return
+    if re.match(LEAD + r'(?:delete|erase|uninstall|wipe|format|rename|overwrite|replace|empty|trash|bin|(?:move|copy) .+ (?:to|into) (?:the |my )?(?:' + '|'.join(PLACES) + r')(?: folder)?|remove (?!.*timer)) ?', t):
+        return {'say': 'I can\'t delete, move, rename or replace things. That is on purpose, so nothing gets lost.'}
+    m = re.match(LEAD + r'(?:open|launch|load|start|run)(?: up)? (.+?)(?: (?:on|for) (?:the |my )?(?:pc|computer))?(?: please)? $', t)
+    if m and not re.search(r' (play|watch|youtube|settings|then|close|join|turn|volume|mute|pause) ', t):
+        items = [x.strip() for x in re.split(r' and |, ', m[1]) if x.strip()]; got = [(x, find(x)[0], None) for x in items]
+        if not all(g[1] for g in got) and not find(m[1])[0] or (len(items) > 1 and not all(g[1] for g in got)):
+            got = [(x, i, None if i else pick_app(x)[0]) for x, i, _ in got]
+            if all(i or a for _, i, a in got):
+                ids = [i for g in got for i in g[1]]
+                return {'say': ' '.join(([start(ids)] if ids else []) + [do('app', name=a['id'])['say'] for _, _, a in got if a])}
+            if len(items) == 1 and (r := open_installed(items[0])): return r
+            if re.fullmatch(r'(?:the )?(?:windows )?(?:powershell|command prompt|cmd|terminal|registry editor|regedit|disk cleanup)', m[1]): return {'say': 'I leave that one out on purpose, because it can remove things. You can still open it with the trackpad.'}
+            lost = [x for x, i, a in got if not i and not a]
+            if len(items) > 1 and any(i or a for _, i, a in got) and all(len(x.split()) < 3 for x in lost):
+                ids, say = [i for g in got for i in g[1]], [do('app', name=a['id'])['say'] for _, _, a in got if a]
+                for x in lost[:]:  # the AI knows slang, like r6
+                    if (g := ai('open ' + x)) and g[0]: ids += g[0]; lost.remove(x)
+                return {'say': ' '.join(([start(list(dict.fromkeys(ids)))] if ids else []) + say + ([f'I could not find {" or ".join(lost)}.'] if lost else []))}
+    m = re.match(LEAD + r'(?:minimi[sz]e|hide) (?:everything|all|all (?:my |the )?windows|all windows) $| (?:show|go to) (?:me )?(?:the |my )?desktop $', t)
+    if m: do('window', name='*', how='minimize'); return {'say': 'Minimised everything.'}
+    m = re.match(LEAD + r'(?:put|move|snap) (.+?) (?:on|to|at) the (left|right|top|bottom|middle|centre|center)(?: side| half)?(?: (?:and|with) (.+?) (?:on|to|at) the (left|right|top|bottom)(?: side| half)?)?(?: of (?:the|my) screen)? $', t)
+    if m:
+        h = lambda x: 'center' if x in ('middle', 'centre') else x
+        a = move_window(m[1], h(m[2])); return {'say': a['say'] + ' ' + move_window(m[3], h(m[4]))['say']} if m[3] else a
+    m = re.match(LEAD + r'(minimi[sz]e|maximi[sz]e|full ?screen|switch to|go to|bring up|focus on|focus|cent(?:re|er)) (?:the )?(.+?)(?: window)? $', t)
+    if m:
+        how = {'mi': 'minimize', 'ma': 'maximize', 'fu': 'maximize', 'ce': 'center'}.get(m[1][:2], 'focus')
+        if how != 'focus' or matching(m[2], open_list()): return move_window(m[2], how)
+    m = re.match(LEAD + r'(?:open|show|show me|go to|bring up)(?: up)? (?:the |my )?(?:(.+?) )?settings(?: page)? $', t)
+    if m and (m[1] or 'settings') in PAGES: return do('page', name=PAGES[m[1] or 'settings'])
+    m = re.match(LEAD + r'(?:open|show|show me|go to)(?: up)? (?:the |my )?(' + '|'.join(PLACES) + r')( folder)? $', t)
+    if m and (m[2] or (PLACES[m[1]] in ('desktop', 'documents', 'downloads', 'pictures', 'screenshots') and not find(t)[0])): return do('folder', name=PLACES[m[1]])
+    kinds = '|'.join(KIND)
+    m = re.match(LEAD + r'(?:open|show|show me|find|play)(?: up)? (?:the |my )?(?:latest|last|newest|most recent)(?: thing i)? (' + kinds + r')(?:ed)?s? $', t)
+    if m: return show_files(do('find', name='', how=KIND[m[1]], latest=True, place={'screenshot': 'screenshots', 'download': 'downloads'}.get(m[1], '')), True, 'any')
+    m = re.match(LEAD + r'(?:find|open|show me|where is|wheres|where s|look for)(?: up)? (?:the |my |a )?(?:(' + kinds + r')s? (?:called |named |about |of |for )?(.+?)|(.+?) (' + kinds + r')s?)(?: (?:on|in) (?:the |my )?(?:pc|computer|' + '|'.join(PLACES) + r')(?: folder)?)? $', t)
+    if m and ' youtube ' not in t and ' file explorer ' not in t and (what := (m[2] or m[3]).strip()) and not (m[3] and (m[4] == 'download' or find(what)[0])):
+        return show_files(do('find', name=what, how=KIND[m[1] or m[4]], place=place_in(t)), False, what)
+def plan(text):
+    """Ask the AI to turn a vaguer request into jobs from the list. It gets the request and nothing else about the PC."""
+    schema = {'type': 'object', 'required': ['steps'], 'additionalProperties': False, 'properties': {'steps': {'type': 'array', 'items': {'type': 'object', 'required': ['job', 'name', 'how', 'text'], 'additionalProperties': False, 'properties': {'job': {'type': 'string', 'enum': sorted(JOBS)}, 'name': {'type': 'string'}, 'how': {'type': 'string'}, 'text': {'type': 'string'}}}}}}
+    sysm = ('Turn the request into steps for a Windows PC, in order, at most 6. Jobs: open_app (name), close_app (name), open_folder (name: ' + ', '.join(sorted(set(PLACES.values()))) + '), '
+            'find_file (name: words in the file name, how: ' + ', '.join(sorted(set(KIND.values()))) + '), latest_file (how: same), window (name: app, how: ' + ', '.join(sorted(HOWS)) + '), minimize_all, '
+            'settings (name: ' + ', '.join(sorted(set(PAGES.values()))) + '), new_folder (name, how: which folder), new_note (name: title, text), type (text: exactly what to type). '
+            'You cannot delete, move, rename, replace, install, uninstall, buy or send anything. If the request needs any of that, or does not fit these jobs, reply with one step with job other. Use "" for unused fields.')
+    for p in providers():
+        if not p['strict']: continue
+        body = {'model': p['model'], 'temperature': 0, 'max_tokens': 1200, 'messages': [{'role': 'system', 'content': sysm}, {'role': 'user', 'content': text}], 'response_format': {'type': 'json_schema', 'json_schema': {'name': 'steps', 'strict': True, 'schema': schema}}}
+        try:
+            r = urllib.request.Request(p['url'] + '/chat/completions', json.dumps(body).encode(), {'Content-Type': 'application/json', 'User-Agent': 'pc-remote/1.0', 'Authorization': 'Bearer ' + cfg['ai'][p['key']]})
+            with urllib.request.urlopen(r, timeout=20) as x: t = json.load(x)['choices'][0]['message']['content']
+            s = [{k: str(x.get(k) or '').strip()[:500] for k in ('job', 'name', 'how', 'text')} for x in json.loads(t[t.index('{'):t.rindex('}') + 1])['steps'][:6]]
+            return s if s and all(x['job'] in JOBS - {'other'} for x in s) else None
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e: print(f'{p["name"]} plan failed: {type(e).__name__}', flush=True)
+def run_step(s):
+    j, n, how, text = s['job'], s['name'], s['how'].lower(), s['text']
+    if j == 'open_app':
+        ids = find(n)[0]; return {'say': start(ids)} if ids else open_installed(n) or {'say': f'I could not find {n}.'}
+    if j == 'close_app': return shut(' '.join(words(n)))
+    if j == 'open_folder': return do('folder', name=n.lower())
+    if j == 'find_file': return show_files(do('find', name=' '.join(words(n)), how=how if how in KIND.values() else 'any'), False, n)
+    if j == 'latest_file': return show_files(do('find', name='', how=how if how in KIND.values() else 'any', latest=True), True, 'any')
+    if j == 'window':
+        if how not in HOWS: return {'say': 'I can\'t do that to a window.'}
+        for _ in range(12):  # it may still be opening
+            if any(not a['hidden'] for a in matching(n, open_list())): break
+            time.sleep(0.5)
+        return move_window(n, how)
+    if j == 'minimize_all': do('window', name='*', how='minimize'); return {'say': 'Minimised everything.'}
+    if j == 'settings': return do('page', name=n.lower())
+    if j == 'new_folder': return do('newfolder', name=n, place=how if how in PLACES.values() else '')
+    if j == 'new_note': return do('note', name=n, text=text)
+    return ask_type(text)
+def run_plan(steps):
+    """Do the steps in order. Stop at the first question or problem, so nothing carries on blindly."""
+    out = []
+    for i, s in enumerate(steps):
+        try: r = run_step(s)
+        except (Refused, ValueError) as e: out.append(str(e)); break
+        out.append(r['say'])
+        if r.get('confirm') or r.get('choices'):
+            if i < len(steps) - 1: out.insert(-1, 'I stopped here to check.')
+            return {**r, 'say': ' '.join(out)}
+    return {'say': ' '.join(out)}
+VAGUE = r' (windows?|folders?|files?|notes?|type|settings|left|right|side|minimi[sz]\w*|maximi[sz]\w*|documents?|photos?|pictures?|screenshots?|snap|arrange|set ?up|desktop|pdf|find|split) '
+
 def ask_ai(text, fallback):
+    ok = smart() and online() and not re.search(r' (don t|dont|do not|never|when|once|if|unless|until) ', ' ' + norm(text) + ' ')
+    if ok and re.search(VAGUE, ' ' + norm(text) + ' ') and (s := plan(text)): return run_plan(s)
+    m = ok and re.match(LEAD + r'(?:open|launch|load|start|run)(?: up)? (.+?)(?: (?:on|for) (?:the |my )?(?:pc|computer))? $', ' ' + norm(text) + ' ')
+    if m and (r := open_installed(m[1])): return r
     r = ai(text)
     if r is None: return {'say': fallback}
     ids, act, music, show, video, (info, answer) = r
@@ -1073,6 +1217,7 @@ def ask(text, taught=False):
         if P() is not cfg: return {'say': 'Only the main phone can do that.'}
         if re.search(r' (restart|reboot) ', t): return {'say': 'Restart the server PC?', 'confirm': 'server'}
         return {'say': 'I can only restart the server PC, because everything else runs through it.'}
+    if smart() and online() and (r := smart_quick(text)): return r
     if (k := about(t)) and not re.search(r' (open|play|watch|google|search|remind) ', t): return tell(k, t)
     text = which(text); r = ask_pc(text)
     if r.pop('plain', None): return r
@@ -1250,9 +1395,13 @@ def several(t):
     if missing:
         got = ai('open ' + ' and '.join(missing))
         if got and got[0]: ids += got[0]; missing = missing[len(got[0]):]
-    ids = list(dict.fromkeys(ids))
-    if not ids and not tune: return
-    on = online(); r = start(ids, tune)
+    ids = list(dict.fromkeys(ids)); extra_say = ''
+    if missing and smart() and online():
+        for x in missing[:]:
+            a, _ = pick_app(x)
+            if a: extra_say += ' ' + do('app', name=a['id'])['say']; missing.remove(x)
+    if not ids and not tune: return {'say': extra_say.strip() + (f' I could not find {" or ".join(missing)}.' if missing else '')} if extra_say else None
+    on = online(); r = start(ids, tune) + extra_say
     if not on and tune: r = r[:-1] + f', then playing {tune[1]}.'
     if missing: r += f' I could not find {" or ".join(missing)} on the approved list for {D().name}. ' + ('Add it with Choose apps.' if D() is HERE else 'Add it on that PC with "3 - Choose apps".')
     return {'say': r}
@@ -1407,7 +1556,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if p != '/api/status': return self.out(404, {'error': 'Not found'})
         if not self.pick(): return
         d, own = D().seen['data'] or {}, P() is cfg
-        self.out(200, {'owner': own, 'name': D().name, 'device': D().c['id'], 'devices': [{'id': d.c['id'], 'name': d.name, 'online': d.seen['data'] is not None} for d in devs if allowed(d)], 'paused': d.get('paused'), 'screen': d.get('screen', False), 'timer': max(0, int(D().timer - time.time())) if D().timer else 0, 'links': {k: bool(link(k)) for k in LINKS}, 'phrases': phrases() if own else [], 'about': cfg.get('about', '') if own else '', 'online': bool(d), 'version': VERSION, 'main_version': d.get('version'), 'loading': loading() if D() is devs[0] and 'loading' in d else None, 'after': D().after, 'updateFailed': number('update-failed') or d.get('updateFailed', 0), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': D().c.get('apps', []), 'groups': D().c.get('groups', []),
+        self.out(200, {'owner': own, 'smart': bool(cfg.get('smart')) if own else False, 'name': D().name, 'device': D().c['id'], 'devices': [{'id': d.c['id'], 'name': d.name, 'online': d.seen['data'] is not None} for d in devs if allowed(d)], 'paused': d.get('paused'), 'screen': d.get('screen', False), 'timer': max(0, int(D().timer - time.time())) if D().timer else 0, 'links': {k: bool(link(k)) for k in LINKS}, 'phrases': phrases() if own else [], 'about': cfg.get('about', '') if own else '', 'online': bool(d), 'version': VERSION, 'main_version': d.get('version'), 'loading': loading() if D() is devs[0] and 'loading' in d else None, 'after': D().after, 'updateFailed': number('update-failed') or d.get('updateFailed', 0), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': D().c.get('apps', []), 'groups': D().c.get('groups', []),
                        'job': dict(D().job), 'server': stats(), 'settings': {'ip': D().c['main_ip'] if own else '', 'mac': D().c.get('main_mac', '') if own else '', 'nicknames': D().c.get('nicknames', {}) if own else {}, 'alerts': bool(P().get('alerts')), 'dlalert': wants('dl', P()), 'auto': bool(cfg.get('auto_update')), 'yt': bool(cfg.get('yt_key')), 'topic': P()['ntfy'], 'ai': ', then '.join(dict.fromkeys(p['name'] for p in providers()))}})
     def do_POST(self):
         if not self.ok() or not self.pick(): return
@@ -1445,6 +1594,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 if m and D() is HERE: raise ValueError('That does not work on the server PC.')
                 if m: D().timer = time.time() + 60 * max(1, min(720, int(m[1]))); r = {'ok': True}
                 elif a in ('afterdl', 'noafterdl'): arm(a == 'afterdl'); r = {'ok': True}
+                elif a.startswith('type:'): r = do('type', text=a[5:505])
                 elif a.startswith('force:'):
                     for i in a[6:].split('|')[:10]: close_id(i, True)
                     r = {'ok': True}
@@ -1476,6 +1626,13 @@ class H(http.server.BaseHTTPRequestHandler):
                 except OSError: raise Refused('Could not reach ntfy. Check the server has internet, then try again.') from None
             elif p == '/api/alerts': r = alerts(b)
             elif p == '/api/phones': r = manage(b)
+            elif p == '/api/smart':
+                if b.get('on') is True and not (devs[0].seen['data'] or {}).get('screen'): raise ValueError('First run "5 - Set trackpad PIN" on your PC and say yes to seeing the screen.' if devs[0].seen['data'] else 'Turn your PC on first.')
+                with lock: cfg['smart'] = b.get('on') is True; save()
+                r = {'say': 'On.' if cfg['smart'] else 'Off.'}
+            elif p == '/api/choice':
+                if b.get('do') not in ('app', 'file'): raise ValueError('Bad request')
+                r = do(b['do'], name=str(b.get('name'))[:400])
             elif p == '/api/groups': r = helper('groups', {'groups': b.get('groups', [])}); D().seen['data'] = helper('status'); D().c['groups'] = D().seen['data']['groups']; save()
             elif p == '/api/pair': i, n = pair(b); r = {'say': f'{n} added.', 'device': i}
             elif p == '/api/choose': r = choose(b)
