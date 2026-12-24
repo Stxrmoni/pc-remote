@@ -79,6 +79,29 @@ namespace PCR {
 $Scr = @'
 using System; using System.Drawing; using System.Drawing.Imaging; using System.IO; using System.Runtime.InteropServices; using System.Threading;
 namespace PCR {
+  // Reads an app's own icon, the same one the Start menu shows.
+  public static class Pic {
+    [StructLayout(LayoutKind.Sequential)] struct SZ { public int cx, cy; }
+    [StructLayout(LayoutKind.Sequential)] struct BM { public int type, w, h, stride; public short planes, bpp; public IntPtr bits; }
+    [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IFac { [PreserveSig] int GetImage(SZ size, int flags, out IntPtr bmp); }
+    [DllImport("shell32.dll", CharSet=CharSet.Unicode)] static extern int SHCreateItemFromParsingName(string p, IntPtr bc, ref Guid id, [MarshalAs(UnmanagedType.Interface)] out IFac f);
+    [DllImport("gdi32.dll")] static extern int GetObject(IntPtr h, int n, out BM b);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
+    public static string Get(string app, int size) {
+      Guid g = typeof(IFac).GUID; IFac f; if (SHCreateItemFromParsingName("shell:AppsFolder\\" + app, IntPtr.Zero, ref g, out f) != 0) return "";
+      SZ s = new SZ(); s.cx = s.cy = size; IntPtr h; if (f.GetImage(s, 4, out h) != 0) return "";
+      try {
+        BM b; GetObject(h, Marshal.SizeOf(typeof(BM)), out b); if (b.bits == IntPtr.Zero || b.bpp != 32) return "";
+        byte[] d = new byte[b.stride * b.h]; Marshal.Copy(b.bits, d, 0, d.Length); bool alpha = false; for (int i = 3; i < d.Length; i += 4) if (d[i] != 0) { alpha = true; break; }
+        using (Bitmap o = new Bitmap(b.w, b.h, PixelFormat.Format32bppArgb)) {
+          BitmapData x = o.LockBits(new Rectangle(0, 0, b.w, b.h), ImageLockMode.WriteOnly, alpha ? PixelFormat.Format32bppPArgb : PixelFormat.Format32bppRgb);
+          for (int y = 0; y < b.h; y++) Marshal.Copy(d, y * b.stride, new IntPtr(x.Scan0.ToInt64() + (long)y * x.Stride), b.w * 4);
+          o.UnlockBits(x); o.RotateFlip(RotateFlipType.RotateNoneFlipY);
+          using (MemoryStream m = new MemoryStream()) { o.Save(m, ImageFormat.Png); return Convert.ToBase64String(m.ToArray()); }
+        }
+      } finally { DeleteObject(h); }
+    }
+  }
   // Takes pictures of the main screen on its own thread, only while a phone is asking for them.
   public static class Eye {
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr w);
@@ -459,6 +482,11 @@ function Handle($client) {
     $code = '200 X'; if (-not $b -or $id -eq [int]$body.since) { $code = '204 X'; $b = New-Object byte[] 0 }
     $hb = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $code`r`nContent-Type: image/jpeg`r`nX-Frame: $id`r`nCache-Control: no-store`r`nContent-Length: $($b.Length)`r`nConnection: close`r`n`r`n")
     $s.Write($hb, 0, $hb.Length); if ($b.Length) { $s.Write($b, 0, $b.Length) }; $s.Flush(); return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/icon') {
+    $a = $apps | Where-Object { $_.id -ceq [string]$body.id } | Select-Object -First 1; $png = ''
+    if ($a -and $a.type -eq 'app' -and $script:Eye) { try { $png = [PCR.Pic]::Get([string]$a.target, 96) } catch { Log "icon: $($a.name): $_" } }
+    Send-Json $s 200 @{ png=$png }; return
   }
   if ($method -eq 'POST' -and $path -eq '/api/launch') {
     $opened = @(); $failed = @()

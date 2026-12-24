@@ -7,7 +7,15 @@ CFG = os.path.join(DIR, 'config.json')
 TEST = bool(os.environ.get('PCREMOTE_TEST'))
 NETS = [ipaddress.ip_network(n) for n in ('127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10')]
 lock = threading.RLock()
-cfg = json.load(open(CFG)) if os.path.exists(CFG) else {'server_key': '', 'main_ip': ''}
+def load_cfg():
+    if '--desktop' in sys.argv: return {'server_key': '', 'main_ip': ''}
+    for f in (CFG, CFG + '.bak'):  # the spare copy covers a power cut in the middle of saving
+        try:
+            c = json.load(open(f))
+            if c.get('server_key'): return c
+        except (OSError, ValueError, AttributeError): pass
+    sys.exit('config.json is missing or damaged.')
+cfg = load_cfg()
 KEY = cfg['server_key']
 WAIT = int(os.environ.get('PCREMOTE_WAIT', 600))
 ctx = threading.local()
@@ -16,8 +24,14 @@ OWN = ('main_name', 'main_ip', 'main_mac', 'main_key', 'port', 'apps', 'groups',
 class Dev:
     """One PC. Requests and background threads say which PC they mean by setting ctx.dev."""
     def __init__(self, c):
-        self.c, self.gone, self.token, self.timer = c, False, '', 0
+        self.c, self.gone, self.token = c, False, ''
+        if 0 < c.get('timer', 0) < time.time() - 120: c['timer'] = 0  # too old to act on after being off
         self.job, self.seen, self.tried = {'id': 0, 'text': '', 'busy': False}, {'at': 0, 'data': None}, {'at': 0}
+    @property
+    def timer(self): return self.c.get('timer', 0)
+    @timer.setter
+    def timer(self, v):
+        if v != self.timer: self.c['timer'] = v; save()
     @property
     def name(self): return self.c.get('label') or self.c.get('main_name') or 'PC'
 
@@ -35,7 +49,9 @@ def save():
     with lock:
         tmp = CFG + '.tmp'
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f:
-            json.dump(cfg, f, indent=1)
+            f.write(json.dumps(cfg, indent=1)); f.flush(); os.fsync(f.fileno())
+        try: shutil.copy2(CFG, CFG + '.bak')
+        except OSError: pass
         os.replace(tmp, CFG)
 
 class Offline(Exception): pass
@@ -315,6 +331,15 @@ def screen(b):
         except (ValueError, OSError, AttributeError): m = None
         raise Refused(m or 'Could not see that screen.') from e
     except OSError as e: raise Offline(f'{D().name} is off or not reachable.') from e
+
+icons = {}
+def icon(b):
+    """An app's own picture, kept in memory so it still shows while that PC is off."""
+    i = str(b.get('id', '')); k = (D().c['id'], i)
+    if D() is HERE or i not in {a['id'] for a in D().c.get('apps', [])}: raise ValueError('No picture')
+    if k not in icons:
+        r = helper('icon', {'id': i}, timeout=8); icons[k] = str(r.get('png') or '')[:200_000]
+    return {'png': icons[k]}
 
 def notify(text, title='PC Remote'):
     """Free phone alerts through ntfy.sh. No app names or file names are sent."""
@@ -625,7 +650,7 @@ def ask_ai(text, fallback):
     if ids or music or show or video or act == 'turn_on': return {'say': start(ids, extra(r))}
     if act != 'none': helper('action', {'action': ACTS[act]}); return {'say': 'Done: ' + act.replace('_', ' ') + '.'}
     if answer: return {'say': answer, 'plain': True}
-    return {'say': 'I could not match that to anything I can do. Try naming an app.'}
+    return {'say': 'I could not match that to anything I can do. If it was an app, it may not be on the approved list yet.'}
 
 # ---- Things you can ask about. Each one is off until it is filled in under Connections, and answers come straight from the service.
 LINKS = {'place': r'.{2,60}', 'roblox': r'\d{4,20}', 'minecraft': r'[\w.-]{1,100}(:\d{1,5})?', 'calendar': r'https://\S{10,500}', 'steam_key': r'[0-9A-Fa-f]{32}', 'steam_id': r'\d{17}',
@@ -869,6 +894,7 @@ def which(text):
         core = ' '.join(w for w in words(d.name) if w not in ('pc', 'computer', 'the', 'my', 'laptop'))
         if d is HERE and ' minecraft ' in t: continue  # "my minecraft server" is the game, not this PC
         m = core and re.search(rf' (?:(?:on|to|for) )?(?:my |the )?{core}(?: (?:pc|computer|laptop))? ', t)
+        if m and not re.search(r'^ (?:on|to|for) | (?:pc|computer|laptop) $', m[0]): m = None  # "my main game" does not mean Main PC
         if m: ctx.dev = d; return (t[:m.start()] + ' pc ' + t[m.end():]).strip()
     return text
 
@@ -901,23 +927,68 @@ def quick(t):
         return {'say': f'Shut down {D().name} in {mins} minutes?', 'confirm': f'timer:{mins}', 'device': D().c['id']}
     if re.search(r' (cancel|stop) (the |my )?(shut ?down|sleep timer|timer) ', t):
         D().timer = 0; return act('cancel', 'Cancelled.')
+    TENS = {w: str(n) for w, n in zip('ten twenty thirty forty fifty sixty seventy eighty ninety hundred zero five'.split(), (10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 0, 5))}
+    if ' volume ' in t: t = ' ' + ' '.join(TENS.get(w, w) for w in t.replace(' a hundred ', ' hundred ').split()) + ' '
+    if re.search(r' (?:turn|stop|switch) (?:off )?(?:the |this |my )?(?:music|song|video|audio)(?: off)? $', t): return act('playpause', 'Done.')
+    if re.search(r' (?:max|full) volume | volume (?:to |at )?(?:max|full) ', t): helper('volume', {'level': 100}); return {'say': 'Volume 100 percent.'}
     m = re.search(r' (?:volume|sound)(?: up| down)?(?: to| at)? (\d{1,3})(?: percent)? ', t)
     if m: v = min(100, int(m[1])); helper('volume', {'level': v}); return {'say': f'Volume {v} percent.'}
+    m = re.search(r' (?:turn|crank) (?:it|that|this|the (?:volume|music|sound)|volume) (up|down)(?: a (?:bit|little))? | (?:turn|crank) (up|down) (?:the )?(?:volume|music|sound) | volume (up|down) ', t)
+    if m: up = 'up' in m.groups(); [act('volup' if up else 'voldown', '') for _ in range(2)]; return {'say': 'Volume up.' if up else 'Volume down.'}
+    if re.search(r' unmute ', t): return act('mute', 'Mute toggled.')
+    m = re.search(r' (?:close|quit|exit|kill|turn off|switch off) (?!the pc|my pc|pc|it |the computer|my computer|computer)(.+) $', t)
+    if m and find(m[1])[0]: return {'say': 'I can open apps but not close them one at a time. Say done for the night to close everything and shut down, or use the trackpad.'}
     if re.fullmatch(r' (please )?(pause|resume|unpause|keep playing|play|stop|pause (it|the (music|video|song))|stop (it|the (music|video|song))|play again)( please)? ', t): return act('playpause', 'Done.')
     if re.search(r' (skip|next (song|track|video|one)|skip (this|it)( song)?) $', t): return act('next', 'Skipped.')
     if re.search(r' (previous|last) (song|track|one) $| go back a song $', t): return act('prev', 'Going back.')
-    m = re.search(r' (?:google|search (?:google |the web |online |up )?(?:for )?|look up) ?(.+) $', t)
+    m = re.match(r' (?:(?:please|can you|could you|hey|ok|just|go and) )*(?:google|search (?:google |the web |online |up )?(?:for )?|look up) ?(.+) $', t)
     if m and not re.search(r' (youtube|stremio) ', t):
         q = m[1].strip(); tune = ('https://www.google.com/search?q=' + urllib.parse.quote_plus(q)[:400], q, 'google'); on = online(); r = start([], tune)
         return {'say': r if on else r[:-1] + f', then searching for {q}.'}
+
+def show_of(q):
+    e = re.search(r' ?(?:season |s)(\d{1,2}) ?(?:(?:episode |ep |e)(\d{1,3}))?', q)
+    return find_show((q[:e.start()] + q[e.end():]).strip() or q, int(e[1]), int(e[2] or 0)) if e else find_show(q)
+
+def several(t):
+    """Handle requests with more than one job, like "join vc1, play christmas hits and open minecraft"."""
+    OPEN, PLAY = 'open|launch|load|join|start|hop on|get on', 'play|watch'
+    parts = [p.strip() for p in re.split(rf' (?:(?:and then|and also|then|and|also) )?(?=(?:{OPEN}|{PLAY}) )', t)]
+    jobs = [re.fullmatch(rf'({OPEN}|{PLAY})(?: (.+))?', p) for p in parts]
+    if sum(bool(j) for j in jobs) < 2 or any(j and not j[2] for j in jobs): return
+    if any(p and not j and leftover(p) for p, j in zip(parts, jobs)): return
+    ids, tune, missing = [], None, []
+    for j in filter(None, jobs):
+        body = re.sub(r' (please|and|then|also)$', '', j[2])
+        tube = 'youtube' in body and 'youtube music' not in body
+        bare = re.sub(r' ?\b(?:(?:on|in|from|off) )?(?:youtube music|youtube|spotify|stremio)\b ?', ' ', body).strip()
+        if j[1] in ('play', 'watch'):
+            got = [] if tube else find(bare or body)[0]
+            if got: ids += got
+            elif bare and not tune: q = re.sub(r'^(me |us )?(some )?', '', bare); tune = find_video(q) if tube else show_of(q) if j[1] == 'watch' else find_tune(q)
+            continue
+        for item in re.split(r' and ', body):
+            got = find(item)[0]
+            if got: ids += got
+            elif leftover(item): missing.append(item)
+    if missing:
+        got = ai('open ' + ' and '.join(missing))
+        if got and got[0]: ids += got[0]; missing = missing[len(got[0]):]
+    ids = list(dict.fromkeys(ids))
+    if not ids and not tune: return
+    on = online(); r = start(ids, tune)
+    if not on and tune: r = r[:-1] + f', then playing {tune[1]}.'
+    if missing: r += f' I could not find {" or ".join(missing)} on the approved list for {D().name}. ' + ('Add it with Choose apps.' if D() is HERE else 'Add it on that PC with "3 - Choose apps".')
+    return {'say': r}
 
 def ask_pc(text):
     t = ' ' + ' '.join(words(text)) + ' '
     if (r := quick(t)): return r
     if re.search(r" (don t|dont|do not|never) ", t): return ask_ai(text, "I heard a \"don't\" in there, so I did nothing. Tell me just what to do.")
     if re.search(r' (done for the night|good ?night|going to bed) ', t): return sure('night')
-    for pat, act in ((r' (shut ?down|turn (it |my pc |the pc |my computer )?off|power off) ', 'shutdown'), (r' (restart|reboot) ', 'restart')):
+    for pat, act in ((r' (shut ?down|turn (it |my pc |the pc |pc |my computer |the computer )off|turn off (it|my pc|the pc|pc|my computer|the computer)|turn off (?=$)|power off) ', 'shutdown'), (r' (restart|reboot) ', 'restart')):
         if re.search(pat, t): return sure(act)
+    if (r := several(t)): return r
     ids, rest = find(text)
     # "on YouTube" means normal YouTube; "on YouTube Music" means music.
     tube = ' youtube ' in t and ' youtube music ' not in t
@@ -940,7 +1011,7 @@ def ask_pc(text):
     m = re.search(r' play (?!pause )(?:me |us )?(?:some )?(.+?)(?: on (?:my pc|the pc|pc))?(?: please)? $', bare)
     if m and not ids:
         got = ai(text)
-        if got and (got[3] or got[4]): return {'say': start(got[0], extra(got))}
+        if got and (got[3] or got[4] or (got[2] and got[0])): return {'say': start(got[0], extra(got))}
         if got is None or got[2] or not got[0]: return {'say': play((got and got[2]) or m[1])}
         return {'say': start(got[0])}
     on = re.search(r' (turn (it |my pc |the pc |my computer )?on|wake|start up|boot|power on|on my way|heading home|coming home) ', t)
@@ -1085,6 +1156,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 else:
                     if a == 'cancel': D().timer = 0
                     r = helper('action', {'action': a})
+            elif p == '/api/icon': r = icon(b)
             elif p == '/api/connect': r = connect(b)
             elif p == '/api/teach':
                 if b.get('forget'):

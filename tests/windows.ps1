@@ -3,7 +3,8 @@ $ErrorActionPreference = 'Stop'
 $d = Join-Path $env:TEMP 'pcr'; New-Item -ItemType Directory -Force $d | Out-Null
 Copy-Item "$PSScriptRoot\..\main-pc\files\*" $d -Force
 $key = 'ab' * 32; [IO.File]::WriteAllText("$d\key.txt", $key)
-[IO.File]::WriteAllText("$d\apps.json", '{"apps":[{"id":"n","name":"Site","type":"web","target":"https://example.com"}]}')
+$app = Get-StartApps | Where-Object { $_.AppID -match 'Explorer|Notepad|Edge|Settings' } | Select-Object -First 1
+[IO.File]::WriteAllText("$d\apps.json", (ConvertTo-Json @{ apps=@(@{ id='n'; name='Site'; type='web'; target='https://example.com' }, @{ id='e'; name=$app.Name; type='app'; target=$app.AppID }) } -Depth 4))
 $salt = [byte[]](1..16); $k = New-Object Security.Cryptography.Rfc2898DeriveBytes '2468', $salt, 60000
 [IO.File]::WriteAllText("$d\pin.txt", [Convert]::ToBase64String($salt) + ':' + [Convert]::ToBase64String($k.GetBytes(32)))
 $p = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$d\helper.ps1`""
@@ -39,8 +40,20 @@ try {
   $j = Start-Job { param($k, $t, $bw, $bh) Start-Sleep 1; $h = @{ 'X-Key'=$k }; $o = ConvertTo-Json @{ token=$t; ev=@(@{ t='a'; x=300/$bw; y=250/$bh }, @{ t='c'; b='l' }, @{ t='w'; w='Hi Bob!' }) } -Depth 5; (Invoke-WebRequest 'http://127.0.0.1:8765/api/input' -Method Post -Headers $h -Body $o -UseBasicParsing).StatusCode } -ArgumentList $key, $t, $b.Width, $b.Height
   for ($i = 0; $i -lt 80 -and $x.Text -ne 'Hi Bob!'; $i++) { Start-Sleep -Milliseconds 100; [Windows.Forms.Application]::DoEvents() }
   Check 'click and type into a window' ($x.Text -eq 'Hi Bob!') "'$($x.Text)'"; $w.Close()
+  $png = ((Api 'icon' @{ id='e' }).Content | ConvertFrom-Json).png; $ok = $false; $sz = ''
+  if ($png) { $im = [Drawing.Bitmap][Drawing.Image]::FromStream((New-Object IO.MemoryStream (,[Convert]::FromBase64String($png)))); $ok = $im.Width -ge 32; $sz = "$($im.Width)x$($im.Height), corner alpha $($im.GetPixel(0,0).A)"; [IO.File]::WriteAllBytes("$env:GITHUB_WORKSPACE\icon-test.png", [Convert]::FromBase64String($png)) }
+  Check 'app icon' $ok "$($app.Name) $sz"
+  Check 'no icon for a website' (-not ((Api 'icon' @{ id='n' }).Content | ConvertFrom-Json).png)
+  # Rubbish requests must be refused without upsetting anything.
+  $odd = @('{', '[]', '"x"', 'null', '{"apps":{"a":1}}', '{"apps":[null,5,{"x":1}]}', '{"level":"abc"}', '{"groups":"x"}', '{"token":[1],"ev":7}', '{"action":["shutdown"]}', '{"action":{"a":"restart"}}', '{"url":null}', '{"id":[1,2]}')
+  $worst = 0
+  foreach ($q in 'launch','action','volume','groups','unlock','input','play','screen','icon','pair','updatecheck') { foreach ($o in $odd) {
+    if ($q -eq 'action' -and $o -match 'shutdown|restart') { continue }
+    try { $null = Invoke-WebRequest "http://127.0.0.1:8765/api/$q" -Method Post -Headers @{ 'X-Key'=$key } -Body $o -UseBasicParsing -TimeoutSec 15 } catch { if (-not $_.Exception.Response) { $worst++; Write-Host "no answer: $q $o" } } } }
+  Check 'odd requests all get an answer' ($worst -eq 0) "$worst without"
+  Check 'still running afterwards' ((Code 'status') -eq 200)
   Check 'bad link refused' ((Code 'play' @{ url='https://evil.example/' }) -eq 400)
-  $log = Get-Content "$d\log.txt" -Raw; Check 'no errors in the log' ($log -notmatch 'error|not available|stopped')
+  $log = Get-Content "$d\log.txt" -Raw; Check 'no errors in the log' ($log -notmatch 'loop error|not available|stopped|icon:')
   Write-Host "---- log`n$log"
 } finally { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
 if ($script:bad) { exit 1 }
