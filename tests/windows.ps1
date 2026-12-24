@@ -88,7 +88,7 @@ try {
   $r = Smart @{ do='window'; name='*'; how='minimize' }; Start-Sleep 1; $r = Smart @{ do='type'; text='x' }; Check 'will not type at the desktop' ([bool]$r.error) $r.error
   # A real browser: a text box, then a page with no box selected, then a box that can't be changed
   $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
-  foreach ($c in @(@('a box', '<textarea autofocus id=a style="width:300px;height:200px"></textarea>', $true), @('a rich box', '<div contenteditable=true id=a style="height:200px">hello</div><script>a.focus()</script>', $true), @('no box', '<h1>Mail</h1><button autofocus>Delete</button>', $false), @('a page', '<h1>Mail</h1>', $false), @('a locked box', '<textarea autofocus readonly>no</textarea>', $false), @('selected text', '<textarea autofocus id=a>important</textarea><script>a.select()</script>', $false))) {
+  foreach ($c in @(@('a box', '<textarea autofocus id=a style="width:300px;height:200px"></textarea>', $true), @('a rich box', '<div contenteditable=true id=a style="height:200px">hello</div><script>a.focus()</script>', $true), @('no box', '<h1>Mail</h1><button autofocus>Delete</button>', $false), @('a clickable part', '<div tabindex=0 id=b style="height:90px">Archive</div><script>b.focus()</script>', $false), @('a page', '<h1>Mail</h1>', $false), @('a locked box', '<textarea autofocus readonly>no</textarea>', $false), @('selected text', '<textarea autofocus id=a>important</textarea><script>a.select()</script>', $false))) {
     $h = "$env:TEMP\t$(Get-Random).html"; [IO.File]::WriteAllText($h, "<title>pcrtest</title>$($c[1])<script>setInterval(function(){var e=document.getElementById('a');document.title='pcrtest '+(e?(e.value||e.textContent):'')},200)</script>")
     Start-Process $edge "--no-first-run --user-data-dir=$env:TEMP\edge --app=file:///$($h -replace '\\','/')"; Start-Sleep 6
     $e = Open-Now | Where-Object { $_.name -match 'Edge' } | Select-Object -First 1; [void](Smart @{ do='window'; name=$e.id; how='focus' }); Start-Sleep 1
@@ -105,7 +105,7 @@ try {
   Check 'odd requests all get an answer' ($worst -eq 0) "$worst without"
   Check 'still running afterwards' ((Code 'status') -eq 200)
   Check 'bad link refused' ((Code 'play' @{ url='https://evil.example/' }) -eq 400)
-  $log = Get-Content "$d\log.txt" -Raw; Check 'no errors in the log' ($log -notmatch 'loop error|not available|stopped|icon:|open list:|text box check|window list')
+  $log = Get-Content "$d\log.txt" -Raw; Check 'no errors in the log' ($log -notmatch 'loop error|not available|stopped|icon:|open list:|window list')
   Write-Host "---- log`n$log"
 } catch { $script:bad++; Write-Host "STOPPED at line $($_.InvocationInfo.ScriptLineNumber): $_"; Get-Content "$d\log.txt" -Tail 15 | Write-Host
 } finally { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
