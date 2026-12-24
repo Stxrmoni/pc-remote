@@ -208,8 +208,7 @@ namespace PCR {
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint t, ref GTI g);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint ms, out IntPtr r);
-    public static long Sel;
-    // Older text boxes: returns the program, the kind of box, and "ok", "readonly" or "selected".
+    // Older text boxes: returns the program, the kind of box, and "ok", "readonly", "selected" or "unsure".
     public static string[] Box() {
       IntPtr fg = GetForegroundWindow(); uint pid = 0; GetWindowThreadProcessId(fg, out pid); string[] no = new string[] { pid.ToString(), "", "" };
       GTI g = new GTI(); g.cb = Marshal.SizeOf(typeof(GTI)); if (fg == IntPtr.Zero || IsIconic(fg) || !GetGUIThreadInfo(0, ref g) || g.focus == IntPtr.Zero) { if (fg == IntPtr.Zero || IsIconic(fg)) no[0] = "0"; return no; }
@@ -217,7 +216,7 @@ namespace PCR {
       if (k != "edit" && k.IndexOf("richedit") < 0) return no;
       if ((GetWindowLong(g.focus, -16) & 0x800) != 0) { no[2] = "readonly"; return no; }
       IntPtr s; if (SendMessageTimeout(g.focus, 0xB0, IntPtr.Zero, IntPtr.Zero, 2, 500, out s) == IntPtr.Zero) return no;
-      long v = s.ToInt64() & 0xFFFFFFFF; Sel = v; no[2] = (v & 0xFFFF) == (v >> 16) && v != 0xFFFFFFFF ? "ok" : "selected"; return no;
+      long v = s.ToInt64() & 0xFFFFFFFF; no[2] = (v & 0xFFFF) > (v >> 16) || v == 0xFFFFFFFF ? "unsure" : (v & 0xFFFF) == (v >> 16) ? "ok" : "selected"; return no;
     }
     // Looks for files by name. Gives up after a set time, and never follows links to other places.
     public static List<string> Find(string[] roots, string[] want, string[] ext, int ms, int max) {
@@ -477,7 +476,9 @@ function Test-TextBox {
       $w = [PCR.Wnd]::Box(); if ($w[0] -eq '0') { return $no }
       $pn = (Get-Process -Id ([int]$w[0])).ProcessName
       if ($pn -match '^(cmd|powershell|powershell_ise|pwsh|WindowsTerminal|conhost|OpenConsole|wsl|bash|mintty|putty|regedit|mmc|explorer|Taskmgr)$') { return "I don't type into that kind of window." }
-      if ($w[2] -eq 'ok') { return '' }; if ($w[2] -eq 'selected') { Log ('older box selection {0:X}' -f [PCR.Wnd]::Sel); return $sel }; if ($w[2] -eq 'readonly') { return $no }
+      if ($w[2] -eq 'ok') { return '' }; if ($w[2] -eq 'selected') { return $sel }
+      # It is a text box, but it won't say what is selected. The right arrow steps past any selection without changing it.
+      if ($w[2] -eq 'unsure') { [PCR.In]::Key(0x27); Start-Sleep -Milliseconds 80; return '' }; if ($w[2] -eq 'readonly') { return $no }
       $f = [Windows.Automation.AutomationElement]::FocusedElement; if (-not $f -or $f.Current.ProcessId -ne [int]$w[0]) { $look = "$pn focus is elsewhere"; continue }
       $o = $null; $t = $null; $v = $f.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$o); $hasText = $f.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$t)
       $k = $f.Current.ControlType.ProgrammaticName; $look = "$pn $k value=$v text=$hasText class=$($w[1])"

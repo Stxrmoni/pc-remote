@@ -84,7 +84,9 @@ try {
   $fp = [uint32]0; [void][T.U]::GetWindowThreadProcessId([T.U]::GetForegroundWindow(), [ref]$fp); Write-Host "window in front: $((Get-Process -Id $fp).ProcessName)"
   $r = Smart @{ do='type'; text='Typed by AI' }; Write-Host "typing into Notepad: $($r.say)$($r.error)"
   Add-Type -AssemblyName System.Windows.Forms; Start-Sleep 1; Check 'types only into a text box' ($r.say -eq 'Typed it.') "$($r.say)$($r.error)"
-  [Windows.Forms.SendKeys]::SendWait('^a'); Start-Sleep 1; $r = Smart @{ do='type'; text='x' }; Check 'will not type over selected text' ($r.error -match 'selected') "$($r.say)$($r.error)"
+  function Note-Text { [Windows.Forms.SendKeys]::SendWait('^a^c'); Start-Sleep 1; Get-Clipboard -Raw }
+  $t1 = Note-Text; $r = Smart @{ do='type'; text=' more' }; Start-Sleep 1; $t2 = Note-Text
+  Check 'selected text is never lost' ($t1 -match 'Typed by AI' -and $t2 -and $t2.Contains($t1.Trim())) "'$t1' then '$t2' $($r.say)$($r.error)"
   $r = Smart @{ do='window'; name='*'; how='minimize' }; Start-Sleep 1; $r = Smart @{ do='type'; text='x' }; Check 'will not type at the desktop' ([bool]$r.error) $r.error
   # A real browser: a text box, then a page with no box selected, then a box that can't be changed
   $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
