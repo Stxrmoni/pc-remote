@@ -68,10 +68,12 @@ With the server set up, make an iPhone shortcut with these steps: **Dictate Text
 Tap **Talk** and say what you want. It needs a free Groq key, and your phone only allows the microphone on a secure address. On the server, run:
 
 ```bash
-sudo tailscale serve --bg 8770
+sudo tailscale serve --bg --https=8443 8770
 ```
 
-Then open the `https://...ts.net` address it shows, with `/#` and your key on the end. Recordings are sent to Groq to be turned into text.
+Port 8443 keeps it from replacing another app that already uses the main address. Run `tailscale serve status` first to check that 8443 is free too.
+
+Then open the `https://...ts.net:8443` address it shows, with `/#` and your key on the end. Recordings are sent to Groq to be turned into text.
 
 ## Updates
 
