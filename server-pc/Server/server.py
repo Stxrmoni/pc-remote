@@ -153,6 +153,11 @@ def start(ids):
 
 FILLER = {'app', 'the', 'desktop', 'for', 'windows', 'google', 'microsoft'}
 def words(t): return re.sub(r'[^a-z0-9 ]', ' ', t.lower()).split()
+PLAIN = set('a an and also at be can could do for from get go going home i id im in into it just like ll load launch lets m me my now of ok on onto open or pc computer please put re ready run s so some start switch that the then this to turn up wake want way when with would you your boot power heading coming hey thanks'.split())
+def leftover(t):
+    """Words that neither named something nor were filler, so the AI should look at them."""
+    return [w for w in t.split() if w != '|' and w not in PLAIN]
+
 def find(text):
     """Match app names, launch buttons and nicknames in plain speech. Longest names win."""
     t = ' ' + ' '.join(words(text)) + ' '
@@ -166,7 +171,7 @@ def find(text):
     for n, i in sorted(opts, key=lambda o: -len(o[0])):
         if n and f' {n} ' in t:
             t = t.replace(f' {n} ', ' | '); ids += [x for x in i if x not in ids]
-    return ids
+    return ids, t
 
 ACTS = {'turn_on': '', 'shut_down': 'shutdown', 'restart': 'restart', 'done_for_the_night': 'night', 'lock': 'lock', 'sleep': 'sleep', 'mute': 'mute', 'louder': 'volup', 'quieter': 'voldown'}
 ASKS = {'shutdown': 'Shut down your main PC?', 'restart': 'Restart your main PC?', 'night': 'Close your apps and shut down?'}
@@ -187,6 +192,7 @@ def ai(text):
     schema = {'type': 'object', 'required': ['open', 'action'], 'additionalProperties': False, 'properties': {
         'open': {'type': 'array', 'items': {'type': 'string', 'enum': list(opts) or ['none']}}, 'action': {'type': 'string', 'enum': ['none', *ACTS]}}}
     sysm = ('You control a home PC. For the request, pick what to open and at most one action. Pick only things that clearly fit it. '
+            'People use slang and short names: r6 is Rainbow Six Siege, vc is a Discord voice channel, a sesh is a gaming session. '
             'Respect "do not". If nothing fits, use an empty list and "none". The PC wakes by itself if something is opened. '
             'Reply with only JSON like {"open": ["exact name"], "action": "none"}. '
             f'Things you can open: {json.dumps(list(opts))}. Actions: {json.dumps(["none", *ACTS])}. ' + (nick and 'Nicknames: ' + nick))
@@ -223,10 +229,11 @@ def ask(text):
     if re.search(r' (done for the night|good ?night|going to bed) ', t): return {'say': ASKS['night'], 'confirm': 'night'}
     for pat, act in ((r' (shut ?down|turn (it |my pc |the pc |my computer )?off|power off) ', 'shutdown'), (r' (restart|reboot) ', 'restart')):
         if re.search(pat, t): return {'say': f'{"Shut down" if act == "shutdown" else "Restart"} your main PC?', 'confirm': act}
-    ids = find(text)
+    ids, rest = find(text)
     on = re.search(r' (turn (it |my pc |the pc |my computer )?on|wake|start up|boot|power on|on my way|heading home|coming home) ', t)
-    if ids and not re.search(r' (open|launch|load) ', t) and providers():
-        # "minecraft sesh with the guys": keep the named app and let the AI add what fits.
+    asked = re.split(r' (?:open|launch|load) ', rest, maxsplit=1)
+    # Plain "open X and Y" is instant. If part of the request was not understood, the AI fills in the rest.
+    if (leftover(asked[-1]) or (ids and len(asked) == 1)) and (ids or on) and providers():
         got = ai(text)
         if got and ACTS.get(got[1]) not in ASKS: ids += [i for i in got[0] if i not in ids]
     if ids or on:

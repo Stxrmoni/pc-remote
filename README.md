@@ -16,6 +16,7 @@ Control a Windows PC from your phone: open apps, change the volume, use a trackp
 **Main PC (Windows)**
 
 - Open one app or a group of apps with one tap
+- Start Steam, Ubisoft and Epic games directly, and jump to a Discord channel
 - Volume slider, mute and play/pause
 - Trackpad and keyboard, protected by a PIN
 - Lock, sleep, restart and shut down
@@ -59,7 +60,7 @@ Waking from fully off usually needs an ethernet cable, Wake-on-LAN turned on in 
 - The phone can only open items approved on the PC. It cannot send commands to run.
 - The trackpad and keyboard can control anything on your screen, so they stay off until you set a PIN.
 - Pages use plain HTTP on your home network. Tailscale encrypts the connection when you're away.
-- If you turn on the AI, vaguer requests are sent to Groq or OVHcloud, along with your app, button and nickname names. Requests that name an app are matched on your server and sent nowhere. Your Groq key stays in the server's private settings file.
+- If you turn on the AI, vaguer requests are sent to Groq or OVHcloud, along with your app, button and nickname names. A plain "open X and Y" using app names or nicknames is matched on your server and sent nowhere. Your Groq key stays in the server's private settings file.
 - Alerts pass through the public ntfy.sh service and leave out app and file names.
 
 ## Remove it

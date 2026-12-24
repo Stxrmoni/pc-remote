@@ -154,10 +154,15 @@ function Save-Groups($groups) {
   $p = Join-Path $Dir 'groups.json'
   [IO.File]::WriteAllText($p, $json, (New-Object Text.UTF8Encoding $false))
 }
+# Only these kinds of link: start a game, or go to a Discord channel.
+$LinkOk = '^(steam://rungameid/\d+|uplay://launch/\d+/\d+|com\.epicgames\.launcher://apps/[\w%.-]+\?action=launch&silent=true|discord://-/channels/(\d+|@me)/\d+)$'
 function Open-Item($a) {
   if ($Test) { Log "TEST open $($a.name)"; return }
   if ($a.type -eq 'web') {
     if ($a.target -notmatch '^https?://') { throw 'Not a web address' }
+    Start-Process $a.target
+  } elseif ($a.type -eq 'link') {
+    if ($a.target -notmatch $LinkOk) { throw 'Not an allowed game or Discord link' }
     Start-Process $a.target
   } else {
     Start-Process explorer.exe ('"shell:AppsFolder\' + $a.target + '"')
