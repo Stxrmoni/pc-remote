@@ -8,6 +8,7 @@ Control a Windows PC from your phone: open apps, change the volume, use a trackp
 
 <p>
   <img src="docs/remote.png" width="260" alt="PC Remote main page with launch buttons, apps and volume">
+  <img src="docs/control.png" width="260" alt="PC Remote controls for the screen, sound and power">
   <img src="docs/trackpad.png" width="260" alt="PC Remote trackpad and keyboard">
 </p>
 
