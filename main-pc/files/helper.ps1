@@ -337,10 +337,11 @@ function Start-Tray {
     $script:JItem = $m.Items.Add('Listen for "Jarvis"'); $script:JItem.add_Click({ Set-Mark $JWake (-not (Test-Path $JWake)) })
     $script:JLoud = $m.Items.Add('Jarvis talks out loud'); $script:JLoud.add_Click({ Set-Mark $JQuiet (-not (Test-Path $JQuiet)) })
     $script:JSee = $m.Items.Add('Let Jarvis look at my screen'); $script:JSee.add_Click({ Set-Mark $JLook (-not (Test-Path $JLook)) })
+    $script:JPress = $m.Items.Add('Let Jarvis click for me'); $script:JPress.add_Click({ $go = Test-Path $JClick; if (-not $go) { $go = [Windows.Forms.MessageBox]::Show("Jarvis can press buttons, scroll and type in the window you are using, but only when you ask.`n`nTo work out what to press, the words on that window go to Groq, the free online AI you already use. Password boxes are left out.`n`nHe can't delete, buy or pay for things, and he asks before sending, saving or typing. Move the mouse to stop him.", 'Let Jarvis click for me', 'OKCancel') -eq 'OK' }; if ($go) { Set-Mark $JClick (-not (Test-Path $JClick)) } })
     $script:JTeach = $m.Items.Add('Teach Jarvis my voice'); $script:JTeach.add_Click({ Set-Mark (Join-Path $Dir 'jarvis-teach.txt') $true })
     $m.add_Opening({
-      foreach ($i in $script:JItem, $script:JLoud, $script:JSee, $script:JTeach) { $i.Visible = Test-Path (Join-Path $JDir 'ready.txt') }
-      $script:JSee.Checked = Test-Path $JLook; $script:JItem.Checked = Test-Path $JWake; $script:JLoud.Checked = -not (Test-Path $JQuiet)
+      foreach ($i in $script:JItem, $script:JLoud, $script:JSee, $script:JPress, $script:JTeach) { $i.Visible = Test-Path (Join-Path $JDir 'ready.txt') }
+      $script:JPress.Checked = Test-Path $JClick; $script:JSee.Checked = Test-Path $JLook; $script:JItem.Checked = Test-Path $JWake; $script:JLoud.Checked = -not (Test-Path $JQuiet)
     })
     $n.ContextMenuStrip = $m; $n.Visible = $true; $script:Tray = $n
   } catch { Log "tray icon not available: $_"; $script:Tray = $null }
@@ -464,10 +465,11 @@ function Use-Jarvis($b) {
   }
   if ($do -eq 'url' -and $okUrl -and (Test-Path $JLink)) { $k = (Get-Content $JLink -Raw | ConvertFrom-Json).key; [IO.File]::WriteAllText($JLink, (ConvertTo-Json @{ url=$url; key=$k })) }
   if ($do -eq 'quiet') { Set-Mark $JQuiet ($b.on -eq $true) }
+  if ($do -eq 'handsoff') { Set-Mark $JClick $false }
   if ($do -eq 'blind') { Set-Mark $JLook $false }  # the same goes for looking at the screen
   if ($do -eq 'deaf') { Set-Mark $JWake $false }  # listening can be turned off from the phone, never on
   if ($do -eq 'remove') {
-    Stop-Jarvis; Start-Sleep 1; foreach ($f in $JLink, $JWake, $JQuiet, $JLook, (Join-Path $Dir 'jarvis-teach.txt')) { Set-Mark $f $false }
+    Stop-Jarvis; Start-Sleep 1; foreach ($f in $JLink, $JWake, $JQuiet, $JLook, $JClick, (Join-Path $Dir 'jarvis-teach.txt')) { Set-Mark $f $false }
     foreach ($n in 'ready.txt','setup.txt') { Set-Mark (Join-Path $JDir $n) $false }
     # Thousands of small files, so let Windows clear them in the background.
     if (Test-Path $JDir) { $old = "$JDir-old-$(Get-Random)"; try { Move-Item $JDir $old } catch { $old = $JDir }; if ($env:OS -eq 'Windows_NT') { Start-Process cmd.exe "/c rmdir /s /q `"$old`"" -WindowStyle Hidden } else { Remove-Item $old -Recurse -Force } }
@@ -475,7 +477,7 @@ function Use-Jarvis($b) {
   }
   $busy = [bool](Get-JarvisTask 'setup-pid.txt'); $pct, $step = (Read-Small (Join-Path $JDir 'setup.txt')) -split '\|', 2; $n = 0; [void][int]::TryParse([string]$pct, [ref]$n)
   @{ ready=((Test-Path (Join-Path $JDir 'ready.txt')) -and -not $busy); busy=$busy; percent=$n; step=[string]$step; failed=$(if ($pct -eq 'failed') { [string]$step } else { '' })
-     on=[bool](Get-JarvisTask 'pid.txt'); state=(Read-Small (Join-Path $JDir 'state.txt')); listen=(Test-Path $JWake); quiet=(Test-Path $JQuiet); look=(Test-Path $JLook) }
+     on=[bool](Get-JarvisTask 'pid.txt'); state=(Read-Small (Join-Path $JDir 'state.txt')); listen=(Test-Path $JWake); quiet=(Test-Path $JQuiet); look=(Test-Path $JLook); click=(Test-Path $JClick) }
 }
 function Run-Restart {
   if (-not $script:RestartFor) { return }
@@ -484,6 +486,149 @@ function Run-Restart {
   if (-not $Test) { $a.WindowStyle = 'Hidden' }
   $script:RestartFor = $null
   Start-Process @a
+}
+# ---- Seeing and pressing buttons in the window you are using. Off until "Let Jarvis click for me" is ticked at this PC.
+# The rules about what may be pressed are here, on the PC, so nothing the AI or a web page says can change them.
+$UiCode = @'
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading; using System.Windows.Automation;
+namespace PCR {
+  public class UiItem { public int n, x, y, w, h; public string t = "", name = "", id = "", more = ""; public bool pass, on; internal AutomationElement e; }
+  public static class Ui {
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out PT p);
+    [DllImport("user32.dll")] static extern void mouse_event(uint f, uint x, uint y, int d, UIntPtr e);
+    [DllImport("user32.dll")] static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
+    [StructLayout(LayoutKind.Sequential)] struct PT { public int x, y; }
+    public static List<UiItem> Items = new List<UiItem>(); public static List<string> Texts = new List<string>(); public static string Win = "", App = "", Err = ""; public static long H; public static int Bar = -1;
+    static int lx = -1, ly; static DateTime lat = DateTime.MinValue;
+    static bool In(Thread t, int ms) { t.IsBackground = true; t.Start(); return t.Join(ms); }  // a stuck app must not freeze the helper
+    static string Clean(string s) { if (s == null) return ""; s = s.Replace("\r", " ").Replace("\n", " ").Trim(); return s.Length > 90 ? s.Substring(0, 90) : s; }
+    public static bool Scan(long want, int ms) {
+      List<UiItem> it = new List<UiItem>(); List<string> tx = new List<string>(); string win = "", app = "", err = ""; long hw = 0; int bar = -1;
+      Thread t = new Thread(delegate() {
+        try {
+          IntPtr h = want != 0 ? new IntPtr(want) : GetForegroundWindow(); if (h == IntPtr.Zero || !IsWindow(h)) { err = "gone"; return; }
+          hw = h.ToInt64(); AutomationElement r = AutomationElement.FromHandle(h); win = Clean(r.Current.Name); using (Process p = Process.GetProcessById(r.Current.ProcessId)) app = p.ProcessName;
+          ControlType[] ty = { ControlType.Button, ControlType.Hyperlink, ControlType.MenuItem, ControlType.TabItem, ControlType.ListItem, ControlType.CheckBox, ControlType.RadioButton, ControlType.ComboBox, ControlType.Edit, ControlType.TreeItem, ControlType.SplitButton, ControlType.Text, ControlType.ProgressBar, ControlType.Image, ControlType.DataItem, ControlType.Document };
+          Condition[] c = new Condition[ty.Length]; for (int i = 0; i < ty.Length; i++) c[i] = new PropertyCondition(AutomationElement.ControlTypeProperty, ty[i]);
+          CacheRequest q = new CacheRequest(); foreach (AutomationProperty a in new AutomationProperty[] { AutomationElement.NameProperty, AutomationElement.ControlTypeProperty, AutomationElement.BoundingRectangleProperty, AutomationElement.IsOffscreenProperty, AutomationElement.IsEnabledProperty, AutomationElement.AutomationIdProperty, AutomationElement.IsPasswordProperty, AutomationElement.HelpTextProperty, AutomationElement.HasKeyboardFocusProperty, RangeValuePattern.ValueProperty, RangeValuePattern.MaximumProperty }) q.Add(a);
+          System.Windows.Rect wr = r.Current.BoundingRectangle; AutomationElementCollection f; using (q.Activate()) f = r.FindAll(TreeScope.Descendants, new AndCondition(new PropertyCondition(AutomationElement.IsOffscreenProperty, false), new OrCondition(c)));
+          foreach (AutomationElement e in f) {
+            System.Windows.Rect b = e.Cached.BoundingRectangle; string k = e.Cached.ControlType.ProgrammaticName.Replace("ControlType.", "").ToLower(), n = Clean(e.Cached.Name);
+            if (k == "progressbar") { object v = e.GetCachedPropertyValue(RangeValuePattern.ValueProperty, true), m = e.GetCachedPropertyValue(RangeValuePattern.MaximumProperty, true); if (v is double && m is double && (double)m > 0) bar = Math.Max(bar, (int)(100 * (double)v / (double)m)); continue; }
+            if (k == "text") { if (n != "" && tx.Count < 2000 && !tx.Contains(n)) tx.Add(n); continue; }
+            if (b.IsEmpty || b.Width < 4 || b.Height < 4 || !wr.IntersectsWith(b) || !e.Cached.IsEnabled || (k == "image" && n == "") || k == "document") continue;
+            if (it.Count >= 400) break; UiItem o = new UiItem(); o.n = it.Count + 1; o.t = k; o.name = n; o.id = Clean(e.Cached.AutomationId); o.more = Clean(e.Cached.HelpText); o.pass = e.Cached.IsPassword; o.on = e.Cached.HasKeyboardFocus; o.x = (int)b.X; o.y = (int)b.Y; o.w = (int)b.Width; o.h = (int)b.Height; o.e = e; it.Add(o);
+          }
+        } catch (Exception x) { err = x.GetType().Name; }
+      });
+      if (!In(t, ms)) err = "slow"; Err = err; if (err != "") return false; Items = it; Texts = tx; Win = win; App = app; H = hw; Bar = bar; return true;
+    }
+    public static bool Moved() { PT p; GetCursorPos(out p); return lx >= 0 && (DateTime.UtcNow - lat).TotalSeconds < 45 && (Math.Abs(p.x - lx) > 12 || Math.Abs(p.y - ly) > 12); }
+    public static void Forget() { lx = -1; }
+    static void Glide(int x, int y) { PT p; GetCursorPos(out p); for (int i = 1; i <= 12; i++) { double k = i / 12.0; k = k * k * (3 - 2 * k); SetCursorPos((int)(p.x + (x - p.x) * k), (int)(p.y + (y - p.y) * k)); Thread.Sleep(14); } PT q; GetCursorPos(out q); lx = q.x; ly = q.y; lat = DateTime.UtcNow; }
+    // Look again at exactly what is under the pointer. If it isn't the thing that was checked, nothing is pressed.
+    public static string Click(int n) {
+      UiItem o = null; foreach (UiItem i in Items) if (i.n == n) o = i; if (o == null) return "gone"; string r = "slow"; int cx = 0, cy = 0;
+      Thread t = new Thread(delegate() {
+        try {
+          if (GetForegroundWindow().ToInt64() != H) { r = "window"; return; }
+          if (Clean(o.e.Current.Name) != o.name || !o.e.Current.IsEnabled) { r = "changed"; return; }
+          System.Windows.Rect b = o.e.Current.BoundingRectangle; if (b.IsEmpty) { r = "gone"; return; } double fx = b.X + b.Width / 2, fy = b.Y + b.Height / 2; if (o.t == "edit" && b.Width > 60) fx = b.X + Math.Min(b.Width / 2, 80);
+          AutomationElement u = AutomationElement.FromPoint(new System.Windows.Point(fx, fy)); bool ok = false;
+          for (int i = 0; i < 9 && u != null; i++) { if (Automation.Compare(u, o.e)) { ok = true; break; } u = TreeWalker.RawViewWalker.GetParent(u); }
+          if (!ok) { r = "covered"; return; } cx = (int)fx; cy = (int)fy; r = "";
+        } catch (Exception) { r = "gone"; }
+      });
+      if (!In(t, 4000)) return "slow"; if (r != "") return r; Glide(cx, cy); if (GetForegroundWindow().ToInt64() != H) return "window"; mouse_event(2, 0, 0, 0, UIntPtr.Zero); Thread.Sleep(35); mouse_event(4, 0, 0, 0, UIntPtr.Zero); return "";
+    }
+    public static void Scroll(int d) { mouse_event(0x800, 0, 0, d, UIntPtr.Zero); }
+    public static void Middle() { try { System.Windows.Rect b = AutomationElement.FromHandle(new IntPtr(H)).Current.BoundingRectangle; Glide((int)(b.X + b.Width / 2), (int)(b.Y + b.Height / 2)); } catch { } }
+    public static void Press(byte a, byte b) { if (a != 0) keybd_event(a, 0, 0, UIntPtr.Zero); keybd_event(b, 0, (uint)((b >= 0x21 && b <= 0x28) ? 1 : 0), UIntPtr.Zero); Thread.Sleep(30); keybd_event(b, 0, (uint)((b >= 0x21 && b <= 0x28) ? 3 : 2), UIntPtr.Zero); if (a != 0) keybd_event(a, 0, 2, UIntPtr.Zero); }
+    public static UiItem Focus() { UiItem o = null; Thread t = new Thread(delegate() { try { AutomationElement e = AutomationElement.FocusedElement; if (e == null) return; UiItem i = new UiItem(); i.t = e.Current.ControlType.ProgrammaticName.Replace("ControlType.", "").ToLower(); i.name = Clean(e.Current.Name); i.id = Clean(e.Current.AutomationId); i.pass = e.Current.IsPassword; o = i; } catch { } }); In(t, 2500); return o; }
+  }
+}
+'@
+$JClick = Join-Path $Dir 'jarvis-click.txt'; $script:UiReady = $false; $script:UiTyped = $null; $script:UiKnown = 0
+$NoApp = '^(cmd|powershell|powershell_ise|pwsh|WindowsTerminal|conhost|OpenConsole|wsl|bash|mintty|putty|regedit|mmc|Taskmgr|msconfig|cleanmgr|control|dfrgui|1Password|Bitwarden|KeePass|KeePassXC|LastPass|Dashlane|CredentialUIBroker|consent|SecurityHealthSystray|SecHealthUI|LogonUI|unins\w*|setup|installer)$'
+$NoWin = '(?i)\b(bank|banking|paypal|checkout|payment|billing|wallet|password|passwords|passkeys?|recycle bin|registry|disk (management|clean)|windows security)\b'
+$NoWord = '(?i)\b(delet\w*|remov\w*|eras\w*|uninstall\w*|discard\w*|clear(?! filter)\w*|empty|reset\w*|wipe\w*|format(?!ting|s\b| painter| text| cells)\w*|trash\w*|bin|recycle\w*|shred\w*|destroy\w*|purge\w*|overwrit\w*|replac\w*|revert\w*|roll ?back|don.?t save|do not save|without saving|cut|deactivat\w*|disconnect\w*|unlink\w*|unfriend\w*|block|ban|kick|revok\w*|close account|factory|turn off (bitlocker|protection|firewall)|buy\w*|purchas\w*|pay\w*|check ?out|place (your )?order|order now|add to (cart|basket)|subscrib\w*|donat\w*|transfer|bid|bet|withdraw\w*|deposit\w*|top up|robux|v-?bucks|upgrade (to|now|plan)|undo\w*|unsend\w*|kill|sell\w*|trade\w*)\b'
+$AskWord = '(?i)\b(send|post|publish\w*|submit\w*|repl(y|ies)|share|comment|tweet|sign (out|up|in)|log ?(out|in|off)|register|create account|join|leave|accept\w*|agree\w*|allow\w*|install\w*|download\w*|update\w*|book|reserve|confirm\w*|apply|save|close|end|stop|finish\w*|invite\w*|call|merge|commit|push|move|rename|archive|hide|disable\w*|turn off|quit|exit|restart|shut ?down|continue|proceed|yes|ok|okay|done|go live|record\w*|print|run|execute|x|unshare\w*|unfollow\w*|unsubscribe\w*|decline\w*|reject\w*|report|eject|repair|new game|start over|mark as)\b'
+function Test-UiPress($o, [string[]]$around) {
+  # Returns why something can't be pressed, "ask" if you should say yes first, or nothing.
+  $all = "$($o.name) $($o.id -creplace '([a-z])([A-Z])', '$1 $2' -replace '[_\-.]', ' ') $($o.more)"
+  if (-not ([string]$o.name -replace '[^\p{L}\p{N}]', '') -and $o.t -notin 'edit','combobox') { return 'That button has no name, so I can''t tell what it does.' }
+  if ($all -match $NoWord) { return "I don't press things like `"$($o.name)`"." }
+  if ($o.name -match $AskWord) {
+    # "Yes" or "OK" could be answering a question about deleting something.
+    if ($o.name -match '(?i)^\W*(yes|ok|okay|continue|confirm|proceed|apply|next|done|accept|agree|allow|i understand)\b' -and (@($around) -join ' . ') -match $NoWord) { return 'That could be agreeing to delete or pay for something, so I left it for you.' }
+    return 'ask'
+  }
+  ''
+}
+function Test-UiWindow([string]$app, [string]$win) {
+  if ($app -match $NoApp) { return "I don't click in that kind of window." }
+  if ($win -match $NoWin) { return 'That window looks private or about money, so I left it alone.' }
+  ''
+}
+function Use-Ui($b) {
+  if (-not (Test-Path $JClick)) { throw 'Clicking is turned off. At the PC, right-click the PC Remote icon near the clock and tick "Let Jarvis click for me".' }
+  $do = [string]$b.do; $fake = Join-Path $Dir 'fake-ui.json'
+  if (-not $script:UiReady -and -not $Test) { Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase; Add-Type -TypeDefinition $UiCode -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase; $script:UiReady = $true }
+  if ($Test) { $f = Get-Content $fake -Raw | ConvertFrom-Json; $items = @($f.items); $texts = @($f.texts); $app = $f.app; $win = $f.win }
+  if ($do -eq 'scan') {
+    if (-not $Test) {
+      $h = [long]0; if ($b.h) { [void][long]::TryParse([string]$b.h, [ref]$h) }
+      for ($i = 0; $i -lt 3; $i++) { if (-not [PCR.Ui]::Scan($h, $(if ($b.quick) { 2500 } else { 7000 }))) { if ([PCR.Ui]::Err -eq 'gone') { return @{ gone=$true } }; if ($i -eq 2) { throw 'I could not read that window.' } } elseif ([PCR.Ui]::Items.Count -gt 6 -or $h) { break }; Start-Sleep -Milliseconds 450 }
+      # Browsers only describe the page itself after being asked once, so the first look at each window is followed by another.
+      if (-not $b.quick -and [PCR.Ui]::App -match '^(chrome|msedge|brave|firefox|opera|vivaldi|discord|slack|teams|ms-teams|spotify|notion|claude|chatgpt|code)$' -and $script:UiKnown -ne [PCR.Ui]::H) { $script:UiKnown = [PCR.Ui]::H; Start-Sleep -Milliseconds 1100; [void][PCR.Ui]::Scan([PCR.Ui]::H, 7000) }
+      $items = @([PCR.Ui]::Items); $texts = @([PCR.Ui]::Texts); $app = [PCR.Ui]::App; $win = [PCR.Ui]::Win
+      if ($b.fresh) { [PCR.Ui]::Forget() }
+    }
+    $no = Test-UiWindow $app $win; if ($no) { return @{ no=$no; app=$app } }
+    return @{ app=$app; win=$win; h=$(if ($Test) { '1' } else { [string][PCR.Ui]::H }); bar=$(if ($Test) { [int]$f.bar } else { [PCR.Ui]::Bar }); moved=(-not $Test -and [PCR.Ui]::Moved()); texts=@($texts | Select-Object -First 150)
+      items=@($items | ForEach-Object { @{ n=$_.n; t=$_.t; name=$(if ($_.pass) { 'password box' } else { $_.name }); x=$_.x; y=$_.y; w=$_.w; h=$_.h; on=[bool]$_.on; no=$(switch (Test-UiPress $_ $texts) { '' { 0 } 'ask' { 2 } default { 1 } }) } }) }
+  }
+  if (-not $Test) { $items = @([PCR.Ui]::Items); $texts = @([PCR.Ui]::Texts); $app = [PCR.Ui]::App; $win = [PCR.Ui]::Win; if ([PCR.Ui]::Moved()) { return @{ moved=$true } } }
+  $no = Test-UiWindow $app $win; if ($no) { return @{ no=$no } }
+  $texts = @($texts) + $win  # the title counts too, as in "Delete file"
+  $o = $items | Where-Object { $_.n -eq [int]$b.n } | Select-Object -First 1; $yes = $b.yes -eq $true
+  if ($do -in 'click','type' -and -not $o) { return @{ no='That is not there any more.' } }
+  if ($do -eq 'click') {
+    if ($o.name -cne [string]$b.name -and $b.name) { return @{ no='That is not there any more.' } }
+    $w = Test-UiPress $o $texts; if ($w -eq 'ask' -and -not $yes) { return @{ ask=$true; name=$o.name } }; if ($w -and $w -ne 'ask') { return @{ no=$w } }
+    if ($Test) { Log "TEST click $($o.name)" } else { $r = [PCR.Ui]::Click([int]$b.n); if ($r) { return @{ no=$(switch ($r) { 'covered' { 'Something is covering that.' } 'window' { 'You switched to another window.' } default { 'That is not there any more.' } }); again=$true } } }
+    $script:LastInput = Get-Date; return @{ ok=$true; name=$o.name }
+  }
+  if ($do -eq 'type') {
+    $t = ([string]$b.text) -replace '[\x00-\x1f\x7f]', ' '; if (-not $t.Trim() -or $t.Length -gt 500) { throw 'I can type up to 500 letters.' }
+    if ($o.t -notin 'edit','combobox') { return @{ no='That is not a box to type in.' } }
+    if ($o.pass -or "$($o.name) $($o.id)" -match '(?i)\b(pass(word|code|phrase)?|pin|card|cvv|cvc|expiry|iban|bsb|account number|security code|one.?time|otp|2fa|address and search bar|address bar)\b') { return @{ no='I don''t type into that kind of box.' } }
+    $find = "$($o.name) $($o.id)" -match '(?i)\b(search|find|filter|look ?up)\b'; if (-not $find -and -not $yes) { return @{ ask=$true; name=$o.name; type=$true } }
+    if ($Test) { Log "TEST uitype $($o.name)|$t" } else {
+      $r = [PCR.Ui]::Click([int]$b.n); if ($r) { return @{ no='I could not get to that box.'; again=$true } }; Start-Sleep -Milliseconds 350
+      $m = Test-TextBox; if ($m) { return @{ no=$m } }; [PCR.In]::Text($t); Start-Sleep -Milliseconds 120
+    }
+    $script:UiTyped = @{ at=(Get-Date); find=$find; win=$win }; return @{ ok=$true }
+  }
+  if ($do -eq 'press') {
+    $k = [string]$b.key
+    if ($k -eq 'enter') {
+      # Enter can send a message or press the selected button, so it follows the same rules.
+      $c = $(if ($Test) { $items | Where-Object { $_.on } | Select-Object -First 1 } else { [PCR.Ui]::Focus() }); if (-not $c) { return @{ no='I can''t tell what Enter would do there.' } }
+      $just = $script:UiTyped -and $script:UiTyped.find -and ((Get-Date) - $script:UiTyped.at).TotalSeconds -lt 40
+      if ($c.t -in 'edit','combobox','document') { if ($c.pass) { return @{ no='I leave password boxes to you.' } }; if (-not $just -and -not $yes) { return @{ ask=$true; name='Enter'; send=$true } } }
+      else { $w = Test-UiPress $c $texts; if ($w -eq 'ask' -and -not $yes) { return @{ ask=$true; name=$c.name } }; if ($w -and $w -ne 'ask') { return @{ no=$w } } }
+      if ($Test) { Log 'TEST press enter' } else { [PCR.Ui]::Press(0, 0x0D) }; return @{ ok=$true }
+    }
+    $keys = @{ escape=@(0,0x1B); tab=@(0,0x09); pageup=@(0,0x21); pagedown=@(0,0x22); up=@(0,0x26); down=@(0,0x28); left=@(0,0x25); right=@(0,0x27); back=@(0x12,0x25) }
+    if (-not $keys.ContainsKey($k)) { return @{ no='I don''t press that key.' } }
+    if ($Test) { Log "TEST press $k" } else { [PCR.Ui]::Press([byte]$keys[$k][0], [byte]$keys[$k][1]) }; return @{ ok=$true }
+  }
+  if ($do -eq 'scroll') { if ($Test) { Log "TEST scroll $($b.how)" } else { [PCR.Ui]::Middle(); $d = $(if ($b.how -eq 'up') { 120 } else { -120 }); for ($i = 0; $i -lt 5; $i++) { [PCR.Ui]::Scroll($d); Start-Sleep -Milliseconds 25 } }; return @{ ok=$true } }
+  throw 'I can''t do that.'
 }
 function Get-Browser {
   try {
@@ -1091,6 +1236,10 @@ function Handle($client) {
   if ($method -eq 'POST' -and $path -eq '/api/update') {
     try { $did = Get-Update; Send-Json $s 200 @{ say=$(if ($did) { 'Updating. This takes about 20 seconds.' } else { 'Already up to date.' }) } }
     catch { Log "update failed: $_"; Send-Json $s 400 @{ error="Update failed: $($_.Exception.Message)" } }
+    return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/ui') {
+    try { Send-Json $s 200 (Use-Ui $body) } catch { $m = [string]$_.Exception.Message; Log "ui $($body.do): $m"; Send-Json $s 400 @{ error=$(if ($m -match "^(I |Clicking)") { $m } else { 'That did not work on the PC.' }) } }
     return
   }
   if ($method -eq 'POST' -and $path -eq '/api/site') {

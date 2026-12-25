@@ -14,7 +14,7 @@ RATE, STEP = 16000, 1600  # a tenth of a second at a time
 WAKE = os.path.join(DIR, 'jarvis-wake.txt'); QUIET = os.path.join(DIR, 'jarvis-quiet.txt'); STATE = os.path.join(HOME, 'state.txt')
 KWS, ASR = os.path.join(MODELS, 'kws'), os.path.join(MODELS, 'asr')
 WORDS = ''.join(f'\u2581JA {x} :1.5 #0.25 @JARVIS\n' for x in ('R VI S', 'R VE S', 'R V IS', 'VI S', 'R VI CE'))  # ways the word can sound
-PIDFILE = os.path.join(HOME, 'pid.txt'); VOICEFILE = os.path.join(HOME, 'my-voice.json'); TEACH = os.path.join(DIR, 'jarvis-teach.txt'); LOOK = os.path.join(DIR, 'jarvis-look.txt')
+PIDFILE = os.path.join(HOME, 'pid.txt'); VOICEFILE = os.path.join(HOME, 'my-voice.json'); TEACH = os.path.join(DIR, 'jarvis-teach.txt'); LOOK = os.path.join(DIR, 'jarvis-look.txt'); CLICK = os.path.join(DIR, 'jarvis-click.txt')
 WIN = os.name == 'nt'
 
 def log(t):
@@ -80,7 +80,7 @@ def tidy(heard, woke=False):
     # Say "VC one" and it is written "VC One"; your channels are usually "VC1".
     t = re.sub(r'\b(v ?c|voice chat|voice channel) (one|two|three|four|five|1|2|3|4|5)\b', lambda m: 'VC' + {'one': '1', 'two': '2', 'three': '3', 'four': '4', 'five': '5'}.get(m[2].lower(), m[2]), t, flags=re.I)
     t = re.sub(r'\bper cent\b', 'percent', t)
-    t = re.sub(r'^(open|close|play|start|launch|mute|skip|lock|pause|turn)(?:e?s|e?d)\b', r'\1', t, flags=re.I)  # "Jarvis, open Siege" can sound like "Jarvis opens Siege"
+    t = re.sub(r'^(open|close|play|start|launch|mute|skip|lock|pause|turn|click|press|scroll|show|tell|walk|tap|select)(?:e?s|e?d)\b', r'\1', t, flags=re.I)  # "Jarvis, open Siege" can sound like "Jarvis opens Siege"
     t = re.sub(r'^locke\b', 'lock', t, flags=re.I)
     return t.strip()
 YES = r'\b(yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|go for it|please do|confirm|correct|affirmative|of course|absolutely)\b'
@@ -101,7 +101,7 @@ def speakable(t):
     """Make written text easier to say."""
     t = re.sub(r'https?://\S+', 'a link', t); t = re.sub(r'^(?:Main PC|Server): ', '', t)
     t = re.sub(r'\.(?=(?:docx?|pdf|txt|png|jpe?g|mp4|mp3|xlsx?|pptx?|zip)\b)', ' dot ', t); t = re.sub(r'\bVC ?(\d)\b', r'V C \1', t)
-    t = re.sub(r'\b(\d{1,2}):00 ?(am|pm)\b', r'\1 \2', t, flags=re.I); t = re.sub(r'\b(\d{1,2}):(\d\d) ?(am|pm)\b', r'\1 \2 \3', t, flags=re.I); t = re.sub(r'\b(am|pm)\b', lambda m: ' '.join(m[1].upper()), t)
+    t = re.sub(r'\b(\d{1,2}):00 ?(am|pm)\b', r'\1 \2', t, flags=re.I); t = re.sub(r'\b(\d{1,2}):(\d\d) ?(am|pm)\b', r'\1 \2 \3', t, flags=re.I); t = re.sub(r'(?<=\d )(am|pm)\b', lambda m: ' '.join(m[1].upper()), t)
     t = re.sub(r'[*_#`~<>|{}\[\]\\]', ' ', t); return re.sub(r'\s+', ' ', t).strip()[:900]
 def pieces(t):
     """Short sentences one at a time, so talking starts sooner."""
@@ -165,11 +165,11 @@ class Mic:
     def flush(self):
         while not self.q.empty(): self.q.get_nowait()
 
-def listen(ears, mic, head=None, first=5.0, most=20.0, pause=0.9, show=lambda v: None, enough=None):
+def listen(ears, mic, head=None, first=5.0, most=20.0, pause=0.9, show=lambda v: None, enough=None, early=None):
     """Record until you stop talking. Returns the sound, or None if nobody spoke."""
     got, spoke, maybe, quiet, t = ([head] if head is not None and len(head) else []), False, False, 0.0, 0.0; ears.vad.reset()
     lead = 0.9 if head is not None else 0  # the end of "Jarvis" itself does not count as you talking
-    checked = False
+    checked = began = False
     dead = 0
     while t < most:
         a = mic.read()
@@ -184,6 +184,7 @@ def listen(ears, mic, head=None, first=5.0, most=20.0, pause=0.9, show=lambda v:
             if t > lead: spoke = True
             elif t > 0.05: maybe = True  # a very short request, like "Jarvis, lock"
         else: quiet += len(a) / RATE
+        if early and spoke and 0.35 <= quiet < pause and not began: began = True; early(np.concatenate(got))
         if spoke and quiet >= pause or maybe and quiet >= pause + 0.4: break
         # His name is noticed about a second late, so a short request can be over already.
         if enough and not spoke and not checked and quiet >= pause:
@@ -280,6 +281,7 @@ class Orb:
     def style(self): self.u.SetWindowLongW(self.h, -20, self.u.GetWindowLongW(self.h, -20) | 0x08000000 | 0x80 | 0x20 | 0x80000)  # never focus, no taskbar button, clicks go through
     def show(self, mode, text=''): self.mode, self.text = mode, text
     def hide(self): self.mode = ''
+    def point(self, box): pass
     def tick(self):
         if bool(self.mode) != self.shown:
             self.shown = bool(self.mode)
@@ -303,6 +305,7 @@ class Stage:
     COL = {'listen': (0.45, 0.93, 0.72), 'think': (1.0, 0.80, 0.42), 'talk': (0.50, 0.76, 1.0), 'load': (0.6, 0.65, 0.7)}
     def __init__(self, k=None):
         self.mode, self.text, self.level, self.loud, self.t0, self.out, self.on = '', '', 0.0, 0.0, 0.0, 0.0, False
+        self.box = self.drawn = self.hr = self.rpic = None
         self.ev, self.col, self.cache = threading.Event(), np.array(self.COL['listen'], 'float32'), {}
         if WIN: self.window()
         self.size(k or 1.0)
@@ -359,7 +362,7 @@ class Stage:
         u, g = self.u, self.g = ctypes.WinDLL('user32'), ctypes.WinDLL('gdi32'); H, I = ctypes.c_void_p, ctypes.c_int
         for f, res, args in ((u.CreateWindowExW, H, [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, I, I, I, I, H, H, H, H]), (u.DefWindowProcW, ctypes.c_ssize_t, [H, w.UINT, ctypes.c_size_t, ctypes.c_ssize_t]), (u.ShowWindow, I, [H, I]), (u.SetWindowPos, I, [H, H, I, I, I, I, w.UINT]), (u.GetForegroundWindow, H, []),
             (u.MonitorFromWindow, H, [H, w.DWORD]), (u.GetMonitorInfoW, I, [H, H]), (u.UpdateLayeredWindow, I, [H, H, H, H, H, H, w.DWORD, H, w.DWORD]), (u.PeekMessageW, I, [H, H, w.UINT, w.UINT, w.UINT]), (u.DispatchMessageW, ctypes.c_ssize_t, [H]), (u.DrawTextW, I, [H, w.LPCWSTR, I, H, w.UINT]),
-            (g.CreateCompatibleDC, H, [H]), (g.CreateDIBSection, H, [H, H, w.UINT, H, H, w.DWORD]), (g.SelectObject, H, [H, H]), (g.DeleteObject, I, [H]), (g.CreateFontW, H, [I] * 13 + [w.LPCWSTR]), (g.SetTextColor, w.DWORD, [H, w.DWORD]), (g.SetBkMode, I, [H, I]), (g.GdiFlush, I, [])): f.restype, f.argtypes = res, args
+            (g.CreateCompatibleDC, H, [H]), (g.CreateDIBSection, H, [H, H, w.UINT, H, H, w.DWORD]), (g.SelectObject, H, [H, H]), (g.DeleteObject, I, [H]), (g.DeleteDC, I, [H]), (g.CreateFontW, H, [I] * 13 + [w.LPCWSTR]), (g.SetTextColor, w.DWORD, [H, w.DWORD]), (g.SetBkMode, I, [H, I]), (g.GdiFlush, I, [])): f.restype, f.argtypes = res, args
         P = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, H, w.UINT, ctypes.c_size_t, ctypes.c_ssize_t); self.proc = P(lambda h, m, a, b: u.DefWindowProcW(h, m, a, b))
         class WC(ctypes.Structure): _fields_ = [('style', w.UINT), ('proc', P), ('a', I), ('b', I), ('inst', H), ('icon', H), ('cur', H), ('bg', H), ('menu', w.LPCWSTR), ('name', w.LPCWSTR)]
         self.wc = WC(proc=self.proc, name='PCRemoteJarvis'); u.RegisterClassW(ctypes.byref(self.wc))
@@ -393,11 +396,38 @@ class Stage:
         dc, _, px = self.pics[0]; px[..., 0], px[..., 1], px[..., 2], px[..., 3] = rgb[..., 2] * 255, rgb[..., 1] * 255, rgb[..., 0] * 255, a * 255
         pos, size, src, how = (ctypes.c_long * 2)(*self.at), (ctypes.c_long * 2)(self.w, self.h), (ctypes.c_long * 2)(0, 0), (ctypes.c_ubyte * 4)(0, 0, 255, 1)
         return self.u.UpdateLayeredWindow(self.hw, None, ctypes.byref(pos), ctypes.byref(size), dc, ctypes.byref(src), 0, ctypes.byref(how), 2)
+    # -- A glowing ring around the thing to press
+    def point(self, box): self.box = [int(v) for v in box] if box and len(box) == 4 and box[2] > 0 and box[3] > 0 else None; self.ev.set()
+    def halo(self, w, h, pad):
+        """The ring itself, drawn once and then only faded in and out."""
+        W, H = w + 2 * pad, h + 2 * pad; y, x = np.mgrid[0:H, 0:W].astype('float32'); r = min(12, h / 2, w / 2)
+        qx, qy = np.abs(x - W / 2 + 0.5) - w / 2 - 5 + r, np.abs(y - H / 2 + 0.5) - h / 2 - 5 + r; d = np.minimum(np.maximum(qx, qy), 0) + np.sqrt(np.maximum(qx, 0) ** 2 + np.maximum(qy, 0) ** 2) - r
+        line = np.clip(3.2 - np.abs(d), 0, 1); dark = np.clip(5.2 - np.abs(d), 0, 1) * 0.55; glow = np.exp(-np.maximum(np.abs(d) - 3, 0) / 8) * 0.6 * np.clip((pad - 5 - d) / 8, 0, 1)
+        a = np.maximum(np.maximum(line, dark), glow); return (np.maximum(line, glow * (1 - dark)))[..., None] * np.array([0.05, 0.85, 0.66], 'float32'), a  # bright line, dark edge: easy to see on white and on black
+    def ringing(self, now):
+        """Called on every turn of the loop. True while a ring is up."""
+        if self.box != self.drawn:
+            if self.hr: self.u.ShowWindow(self.hr, 0)
+            if self.rpic: self.g.DeleteObject(self.rpic[1]); self.g.DeleteDC(self.rpic[0]); self.rpic = None
+            self.drawn = self.box
+            if self.box:
+                x, y, w, h = self.box; pad = 26
+                if not self.hr: self.hr = self.u.CreateWindowExW(0x08000000 | 0x80000 | 0x80 | 0x20 | 0x8, 'PCRemoteJarvis', 'Jarvis pointer', 0x80000000, 0, 0, 10, 10, None, None, None, None)
+                rgb, a = self.halo(w, h, pad); rgb = np.minimum(np.clip(rgb, 0, 1), a[..., None]); H, W = a.shape; self.rpic = self.picture(W, H); px = self.rpic[2]
+                px[..., 0], px[..., 1], px[..., 2], px[..., 3] = rgb[..., 2] * 255, rgb[..., 1] * 255, rgb[..., 0] * 255, a * 255; self.rat = (x - pad, y - pad, W, H); self.r0 = now; self.fade(now); self.u.ShowWindow(self.hr, 4); self.u.SetWindowPos(self.hr, -1, 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
+        elif self.box: self.fade(now)
+        return bool(self.box)
+    def fade(self, now):
+        x, y, W, H = self.rat; k = min(1, (now - self.r0) / 0.25) * (0.78 + 0.22 * math.cos((now - self.r0) * 4.2))
+        pos, size, src, how = (ctypes.c_long * 2)(x, y), (ctypes.c_long * 2)(W, H), (ctypes.c_long * 2)(0, 0), (ctypes.c_ubyte * 4)(0, 0, max(0, min(255, int(255 * k))), 1)
+        self.u.UpdateLayeredWindow(self.hr, None, ctypes.byref(pos), ctypes.byref(size), self.rpic[0], ctypes.byref(src), 0, ctypes.byref(how), 2)
     def loop(self):
         msg = (ctypes.c_byte * 64)(); bad = False
         while True:
             while self.u.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1): self.u.DispatchMessageW(ctypes.byref(msg))
-            if not self.mode and not self.on: self.ev.wait(0.25); self.ev.clear(); continue
+            try: up = self.ringing(time.time())
+            except Exception as e: up = False; self.box = self.drawn = None; log(f'ring: {type(e).__name__}: {e}')
+            if not self.mode and not self.on: self.ev.wait(0.04 if up else 0.25); self.ev.clear(); continue
             try:
                 now = time.time()
                 if self.mode and not self.on: self.on = True; self.out = 0.0; self.t0 = now; self.col[:] = self.COL.get(self.mode, self.COL['listen']); self.place()
@@ -416,6 +446,7 @@ class Stage:
 
 class NoOrb:
     def show(self, *a): pass
+    def point(self, box): pass
     def hide(self): pass
     level = 0.0
 
@@ -447,8 +478,19 @@ def png(a):
     c = lambda n, x: struct.pack('>I', len(x)) + n + x + struct.pack('>I', zlib.crc32(n + x)); return b'\x89PNG\r\n\x1a\n' + c(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + c(b'IDAT', z) + c(b'IEND', b'')
 
 # ---- Putting it together
-MORE = r"^\W*(?:(?:and|also|then|now|actually|no|ok|okay|yes|yeah|please|can you|could you|jarvis|hey)\W+)*(?:open|close|quit|play|watch|pause|resume|skip|next|stop|turn|set|volume|mute|unmute|lock|sleep|shut|restart|remind|remember|forget|cancel|what|what's|whats|who|who's|when|where|how|is|are|do|does|did|can|could|will|tell|show|find|put|switch|use|make|type|google|search|look|read|clip|save|join|start|launch|good morning|minimi[sz]e|maximi[sz]e|timer|add|move|try|again|undo|louder|quieter)\b"
+MORE = r"^\W*(?:(?:and|also|then|now|actually|no|ok|okay|yes|yeah|please|can you|could you|jarvis|hey)\W+)*(?:open|close|quit|play|watch|pause|resume|skip|next|stop|turn|set|volume|mute|unmute|lock|sleep|shut|restart|remind|remember|forget|cancel|what|what's|whats|who|who's|when|where|how|is|are|do|does|did|can|could|will|tell|show|find|put|switch|use|make|type|google|search|look|read|clip|save|join|start|launch|good morning|minimi[sz]e|maximi[sz]e|timer|add|move|try|again|undo|louder|quieter|click|press|scroll|tap|select|walk|let me know|warn|watch|fill)\b"
+CUT = r"^\W*(?:stop|wait|hold on|cancel|no\b(?!w)|nope|not that|actually|i meant|wrong|the other)\b"
+HALT = r"\W*(?:(?:no|please|ok|okay|just)\W+)*(?:stop(?: it| that| now| there)?|wait|hold on|cancel(?: that)?|never ?mind|enough|leave it|forget it|no|quit|don.?t)\W*"
+SHOW = r"\b(?:show me where|where (?:do|should|would|can) i (?:click|press|tap|go|find)|where(?:'s| is) the .{2,40} (?:button|setting|option|menu|tab|link|icon)|point (?:to|at|out)|which (?:button|one do i (?:press|click)))\b"
+GUIDE = r"\b(?:show me how|walk me through|guide me|step by step|teach me how|help me find my way)\b"
+WORK = r"^\W*(?:(?:and|also|then|now|ok|okay|please|can you|could you|just|jarvis)\W+)*(?:click|press|tap|hit|select|scroll|fill (?:in|out)|tick|untick|go back|(?:use|do) (?:this|the|my) (?:app|page|window|site|website)\b|do (?:this|it) for me|on (?:this|the) (?:page|site|window|app)|in (?:this|the) (?:page|site|window|app))\b|\b(?:and|then) (?:click|press|tap|scroll|fill in|select)\b"
+WATCHES = r"\b(?:(?:tell|let|warn|alert|notify) me(?: know)? (?:when|once|as soon as|if)|stop watching|(?:watch|keep an eye on) (?:this|that|it|the (?:screen|window|page)))\b"
+FIXES = r"^\W*(?:(?:no|nah|nope|wait|sorry|oops|actually)\W+)*(?:i (?:meant|mean|said)|not that|wrong (?:one|app)|(?:the )?other one)\b"
+EARLY = r"\W*(?:open|launch|load up|start up)(?: up)? \w[\w' .&-]{1,40}\W*"
+class Cut(Exception):
+    """You said his name while he was talking."""
 class Jarvis:
+    cut = ahead = None; halt = threading.Event()
     def __init__(self, orb):
         self.orb, self.pressed, self.quit, self.busy = orb, threading.Event(), threading.Event(), False
         self.news, self.follow = [], True
@@ -459,18 +501,113 @@ class Jarvis:
         if not t: return
         self.orb.show('talk', text[:92])
         if os.path.exists(QUIET): time.sleep(min(4, 1.2 + len(t) / 25)); return
+        over = threading.Event(); ear = threading.Thread(target=self.cutting, args=(over,), daemon=True) if os.path.exists(WAKE) and self.mic.s else None; self.cut = None
+        if ear: ear.start()
         try: self.speaker.say(self.voice, t, self.level)
         except Exception as e: log(f'speaking: {type(e).__name__}: {e}'); time.sleep(1.5)
-    def hear(self, head=None, first=5.0):
+        finally:
+            over.set()
+            if ear: ear.join(5)
+        if self.cut is not None: raise Cut()
+    def hear(self, head=None, first=5.0, early=False):
         """What you said. If it ends with "and" or a comma, he waits for the rest."""
         text = ''
         for n in range(4):
-            self.orb.show('listen', text); a = listen(self.ears, self.mic, None if n else head, 3.0 if n else first, show=self.level, enough=None if n or head is None else lambda x: tidy(self.ears.words(x), True))
+            self.orb.show('listen', text); a = listen(self.ears, self.mic, None if n else head, 3.0 if n else first, show=self.level, enough=None if n or head is None else lambda x: tidy(self.ears.words(x), True), early=self.early if early and not n else None)
             if a is None: break
             text = (text + ' ' + self.ears.words(a)).strip()
             if not re.search(TAIL, text, re.I): break
         if text: self.orb.show('think', text)
         return text
+    # -- Being cut off, and working inside apps
+    def cutting(self, over):
+        """While he talks, his name cuts him off. His own voice doesn't count, because he never says it."""
+        ring = []
+        try:
+            self.mic.open(); self.mic.flush()
+            while not over.is_set():
+                a = self.mic.read(0.2)
+                if a is None: continue
+                ring = (ring + [a])[-20:]
+                if self.ears.woke(a) and self.ears.named(np.concatenate(ring), True): self.cut = np.concatenate(ring); self.speaker.stop.set(); return
+        except Exception as e: log(f'listening while talking: {type(e).__name__}: {e}')
+    def side(self, work):
+        """Wait for something to finish while listening for "stop" or a correction. Returns what you said, if it was meant for him."""
+        got, quiet, lead = [], 0, []  # if you are part way through saying something, he waits for the end of it before the next step
+        while work.is_alive() or got and len(got) < 45:
+            if self.halt.is_set(): return 'stop'
+            if not os.path.exists(WAKE): work.join(0.1); continue
+            self.mic.open(); a = self.mic.read(0.2)
+            if a is None: continue
+            self.ears.vad.accept_waveform(a)
+            while not self.ears.vad.empty(): self.ears.vad.pop()
+            if self.ears.vad.is_speech_detected(): got = got or lead; got.append(a); quiet = 0
+            elif got: got.append(a); quiet += 1
+            lead = (lead + [a])[-4:]
+            if got and (quiet >= 5 or len(got) > 80):
+                t = self.ears.words(np.concatenate(got)); got, quiet, lead = [], 0, []
+                if is_name(t) or re.search(CUT, t, re.I): return tidy(t, True) or 'stop'
+    def background(self, f):
+        """Run something and listen meanwhile. Returns its answer and anything you said."""
+        box = {}; t = threading.Thread(target=lambda: box.update(r=f()), daemon=True); t.start(); said = self.side(t); return t, box, said
+    def work(self, text, how):
+        """Go through a job one step at a time. The server picks each step, and the PC checks it."""
+        self.halt.clear(); self.ears.vad.reset(); self.orb.show('think', {'do': 'On it', 'show': 'Looking for it', 'guide': 'Looking'}[how]); b = {'do': 'start', 'text': text, 'how': how}; pid = None; t0 = time.time()
+        try:
+            while True:
+                t, box, said = self.background(lambda b=b: self.server.post('task', b))
+                if said and re.fullmatch(HALT, said, re.I):
+                    if not pid: t.join(30); pid = (box.get('r') or {}).get('id')
+                    self.server.post('task', {'do': 'stop', 'id': pid}); return self.talk('Stopped.')
+                t.join(90); r = box.get('r') or {'done': True, 'say': 'I can\'t reach the server PC right now.'}; pid = r.get('id') or pid
+                if not r.get('id') and 'done' not in r: return self.talk(r.get('say') or 'That did not work.')
+                b = {'do': 'next', 'id': pid, **({'note': said} if said else {})}
+                if r.get('box'):
+                    self.orb.point(r['box']); self.talk(r.get('say') or 'It is here.')
+                    if r.get('done'): return self.linger(7)
+                    t0 = time.time(); self.orb.show('listen', r.get('say') or ''); continue
+                if r.get('done'): self.orb.point(None); self.talk(r.get('say') or ''); return self.do(said) if said else None
+                if r.get('wait'):
+                    if time.time() - t0 > 150: self.server.post('task', {'do': 'stop', 'id': pid}); return self.talk('I will leave it there. Ask me again when you are ready.')
+                    continue
+                if how == 'guide': self.orb.point(None); self.orb.show('think', 'Looking')
+                if r.get('ask') and not said:
+                    self.talk(r['ask']); a = self.answer(); y = yes_no(a)
+                    if y is None and a: self.talk('Yes, or no?'); y = yes_no(self.answer())
+                    if not y:
+                        x = re.sub(r'^\W*(?:no|nope|nah|wait|stop)\b[\s,.!]*', '', a or '', flags=re.I)
+                        if len(x.split()) > 2: b['note'] = x; self.orb.show('think', x); continue  # "no, the other one at the top"
+                    b['yes'] = bool(y); self.orb.show('think'); continue
+                if r.get('doing'): self.orb.show('think', r['doing'][:80])
+        except Cut:
+            if pid: self.server.post('task', {'do': 'stop', 'id': pid})
+            raise
+        finally: self.orb.point(None)
+    def linger(self, s):
+        """Leave the ring up for a moment, or until you click."""
+        end = time.time() + s; self.orb.hide()
+        while time.time() < end and not self.pressed.is_set() and not self.halt.is_set():
+            if WIN and ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000: time.sleep(0.25); return
+            time.sleep(0.03)
+    def early(self, a):
+        """You paused after "open Siege": start on it now, and keep listening in case there is more."""
+        if self.ahead: return
+        t = tidy(self.ears.words(a), True)
+        if not re.fullmatch(EARLY, t, re.I) or re.search(TAIL, t, re.I) or re.search(r'\b(?:left|right|and|then|when|if|on|in|at|to|with|not|don.?t|screen|side)\b', t, re.I): return
+        box = {}; w = threading.Thread(target=lambda: box.update(r=self.server.post('ask', {'text': t})), daemon=True); w.start(); self.ahead = (t, w, box); self.orb.show('listen', t)
+    def finish(self, text):
+        """Join up what was already started with the rest of what you said."""
+        if not self.ahead: return False
+        (t, w, box), self.ahead = self.ahead, None; k = lambda x: re.findall(r'[a-z0-9]+', x.lower()); a, b = k(t), k(text)
+        w.join(60); r = box.get('r') or {'say': 'I can\'t reach the server PC right now.'}
+        if a == b: self.reply(r); return True
+        rest = ' '.join(b[len(a):])
+        if re.match(r'(?:no |oh )?(?:never ?mind|cancel|stop|forget it)\b', rest): self.talk('Sorry, I had already started.'); return True
+        if b[:len(a)] != a or not re.match(r'(?:and|then|also|plus)\b', rest): return False  # it changed its meaning, so do the whole thing
+        rest = re.sub(r'^\W*(?:\S+\W+){%d}' % len(a), '', text) if len(text.split()) == len(b) else rest
+        if r.get('confirm') or r.get('choices'): self.reply(r)
+        else: self.orb.show('talk', str(r.get('say') or '')[:92])
+        self.do(re.sub(r'^\W*(?:and|then|also|plus)\b\W*', '', rest, flags=re.I)); return True
     def teach(self):
         """Hear you say his name six times and remember how it comes out. Only those few words are kept, never the sound."""
         os.remove(TEACH); self.mic.open(); self.talk('Say my name each time you see the light. Six times.'); heard, new, knew = 0, [], 0
@@ -491,14 +628,19 @@ class Jarvis:
         """A reply to a question Jarvis just asked."""
         self.mic.open(); self.mic.flush(); self.speaker.chime(); time.sleep(0.2); self.mic.flush(); return self.hear(first=6.0)
     def turn(self, head=None):
-        text = tidy(self.hear(head, 5.0 if head is None else 2.2), head is not None)
+        self.ahead = None; text = tidy(self.hear(head, 5.0 if head is None else 2.2, True), head is not None)
         if not text:  # just "Jarvis" with nothing after it
             if head is None: return
             self.talk('Yes, sir?'); text = tidy(self.answer())
             if not text: return
         if re.fullmatch(r'\W*(never ?mind|cancel|stop|nothing|forget it|go away|no thanks?)\W*', text, re.I): return
-        self.do(text)
+        if not self.finish(text): self.do(text)
+        return True
     def do(self, text):
+        how = 'guide' if re.search(GUIDE, text, re.I) else 'show' if re.search(SHOW, text, re.I) else 'do' if re.search(WORK, text, re.I) else ''
+        if re.search(WATCHES, text, re.I): self.orb.show('think', text); return self.reply(self.server.post('task', {'do': 'watch', 'text': text}))
+        if how and os.path.exists(CLICK): return self.work(text, how)
+        if how and (how != 'do' or not re.search(r'\b(?:press|hit|select) (?:play|pause|next)\b', text, re.I)): return self.talk('Clicking for you is turned off. Right-click my icon near the clock and tick "Let Jarvis click for me". The words on your window then go to Groq when you ask.')
         if re.search(SEE, text, re.I) and not re.search(r'\bopen\b(?!.*\berror)|\bprint', text, re.I):
             if not os.path.exists(LOOK): return self.talk('Looking at your screen is turned off. Right-click my icon near the clock and tick "Let Jarvis look at my screen". Each time you ask, one picture goes to Groq.')
             self.orb.show('think', 'Looking at your screen')
@@ -511,6 +653,7 @@ class Jarvis:
         for _ in range(8):
             if not self.follow or self.quit.is_set() or self.speaker.stop.is_set(): return
             self.mic.open(); time.sleep(0.25); self.mic.flush(); text = tidy(self.hear(first=5.0), True)
+            if text and re.search(FIXES, text, re.I): self.do(text); continue
             if not text or re.match(r"^\W*(?:no|nope|nah|nothing|thanks|thank you|that's (?:all|it)|all good|cheers|never ?mind|bye|good ?night$)\b", text, re.I) or not re.search(MORE, text, re.I): return
             self.do(text)
     def tell(self):
@@ -530,6 +673,7 @@ class Jarvis:
             x = pick(self.answer(), c)
             return self.reply(self.server.post('choice', {'do': x['do'], 'name': x['name']}), depth + 1) if x else self.talk('Left it alone.')
         self.talk(say)
+        if r.get('try') and depth < 2: return self.work(r['try'], 'do') if yes_no(self.answer()) else self.talk('Left it alone.')
         if r.get('confirm') and depth < 2:
             if r['confirm'] == 'server': return self.talk('That one needs your phone.')
             y = yes_no(self.answer())
@@ -543,10 +687,12 @@ class Jarvis:
         while not self.quit.is_set():
             try:
                 on = os.path.exists(WAKE)
-                if self.news: self.busy = True; self.tell()
+                self.halt.clear()
+                if self.cut is not None: head, self.cut = self.cut, None; self.busy = True; self.orb.show('listen'); self.mic.open(); self.turn(head) and self.more()
+                elif self.news: self.busy = True; self.tell()
                 elif os.path.exists(TEACH): self.busy = True; self.teach()
                 elif self.pressed.is_set():
-                    self.pressed.clear(); self.busy = True; self.orb.show('listen'); self.mic.open(); self.mic.flush(); self.speaker.chime(); time.sleep(0.2); self.mic.flush(); self.turn(); self.more()
+                    self.pressed.clear(); self.busy = True; self.orb.show('listen'); self.mic.open(); self.mic.flush(); self.speaker.chime(); time.sleep(0.2); self.mic.flush(); self.turn() and self.more()
                 elif on:
                     if self.mic.s and time.time() - self.mic.since > 600: self.mic.close()  # every 10 minutes, follow any change of microphone
                     self.mic.open(); a = self.mic.read()
@@ -557,18 +703,19 @@ class Jarvis:
                     last = 0.0; ring = (ring + [a])[-20:]
                     hit = self.ears.woke(a)
                     if not (self.ears.began(a) or hit) or not self.ears.named(np.concatenate(ring), hit or self.ears.early): continue
-                    self.busy = True; self.orb.show('listen'); self.speaker.chime(); self.turn(np.concatenate(ring)); self.more()
+                    self.busy = True; self.orb.show('listen'); self.speaker.chime(); self.turn(np.concatenate(ring)) and self.more()
                 else:
                     if self.mic.s: self.mic.close()
                     ring = []; self.pressed.wait(0.4); wait = 1.0; continue
                 if wait > 1.0: state('ready')
                 wait = 1.0
+            except Cut: pass  # straight back round to hear what you want
             except Exception as e:  # unplugged headset, sleep, a sound driver restarting
                 log(f'{type(e).__name__}: {e}'); self.mic.close(); last = 0.0
                 if self.busy: self.orb.show('talk', 'My microphone or speakers had a problem.'); time.sleep(2)
                 state('ready, but he can\'t use a microphone'); self.quit.wait(wait); wait = min(60, wait * 2)
             finally:
-                if self.busy: self.busy = False; self.orb.hide(); ring = []; self.ears.fresh(); self.mic.flush()
+                if self.busy and self.cut is None: self.busy = False; self.orb.hide(); ring = []; self.ears.fresh(); self.mic.flush()
         self.mic.close()
 
 def hotkey(j):
@@ -579,7 +726,7 @@ def hotkey(j):
     m = wintypes.MSG()
     while u.GetMessageW(ctypes.byref(m), None, 0, 0) > 0:
         if m.message == 0x312:
-            if j.busy: j.speaker.stop.set()  # pressing it again stops Jarvis talking
+            if j.busy: j.speaker.stop.set(); j.halt.set()  # pressing it again stops Jarvis talking
             else: j.pressed.set()
 
 def main():

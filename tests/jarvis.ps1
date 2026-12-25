@@ -39,6 +39,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_POST(s):
         b = s.rfile.read(int(s.headers['Content-Length'])); r = {'say': 'Opened Siege.'}
         if s.path == '/api/news': told[0] += 1; r = {'news': ['Your download is done.'] if told[0] == 3 else [], 'follow': True}
+        elif s.path == '/api/task' and b'where' in b: r = {'id': 'a', 'done': True, 'box': [300, 500, 180, 40], 'say': 'It is right here.'}; open(r'$d\task.txt', 'wb').write(b)
         elif s.path == '/api/look': r = {'say': 'It is a test.'}; open(r'$d\look.png', 'wb').write(b)
         else: open(r'$d\asked.txt', 'a').write(s.path + ' ' + b.decode() + '\n')
         o = json.dumps(r).encode(); s.send_response(200); s.send_header('Content-Length', str(len(o))); s.end_headers(); s.wfile.write(o)
@@ -48,7 +49,7 @@ http.server.ThreadingHTTPServer(('127.0.0.1', 8770), H).serve_forever()
     [IO.File]::WriteAllText("$d\say.py", @"
 import sys, wave, numpy as np; sys.path.insert(0, r'$d'); import jarvis as J
 v = J.Voice()
-for i, t in enumerate(('Jarvis, open Siege.', 'Jarvis, what does this error mean?')):
+for i, t in enumerate(('Jarvis, open Siege.', 'Jarvis, what does this error mean?', 'Jarvis, show me where the settings button is.')):
     a = np.concatenate([np.zeros(v.rate), v.make(t), np.zeros(v.rate)]); w = wave.open(rf'$d\say{i}.wav', 'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(v.rate); w.writeframes((np.clip(a, -1, 1) * 30000).astype('int16').tobytes()); w.close()
 p = J.screen_png(); open(r'$d\mine.png', 'wb').write(p); print('screen picture', len(p))
 "@)
@@ -58,6 +59,13 @@ p = J.screen_png(); open(r'$d\mine.png', 'wb').write(p); print('screen picture',
     $pl = New-Object Media.SoundPlayer "$d\say0.wav"; $t = Get-Date; $pl.PlaySync(); for ($i = 0; $i -lt 60 -and -not (Test-Path "$d\asked.txt"); $i++) { Start-Sleep -Milliseconds 200 }
     Check 'heard "Jarvis, open Siege" through the microphone' ((Test-Path "$d\asked.txt") -and (Get-Content "$d\asked.txt" -Raw) -match '(?i)open siege') "$(Get-Content "$d\asked.txt" -ErrorAction SilentlyContinue)"
     Start-Sleep 12; $pl = New-Object Media.SoundPlayer "$d\say1.wav"; $pl.PlaySync(); for ($i = 0; $i -lt 80 -and -not (Test-Path "$d\look.png"); $i++) { Start-Sleep -Milliseconds 200 }; Check 'sent a picture when asked about the screen' (Test-Path "$d\look.png")
+    # the ring around the thing to press
+    [IO.File]::WriteAllText("$d\jarvis-click.txt", 'yes'); Start-Sleep 14; $front = [T.W]::GetForegroundWindow(); $pl = New-Object Media.SoundPlayer "$d\say2.wav"; $pl.PlaySync(); for ($i = 0; $i -lt 80 -and -not (Test-Path "$d\task.txt"); $i++) { Start-Sleep -Milliseconds 100 }
+    Copy-Item "$PWD\jarvis-window.png" "$PWD\first.png"; Start-Sleep -Milliseconds 1500; [void](Shot); Move-Item "$PWD\jarvis-window.png" "$PWD\ring.png" -Force; Move-Item "$PWD\first.png" "$PWD\jarvis-window.png" -Force
+    $m = New-Object Drawing.Bitmap "$PWD\ring.png"; $c = $m.GetPixel(390, 495); $c2 = $m.GetPixel(390, 520); $m.Dispose(); Check 'draws a ring around the button' ($c.G -gt 150 -and $c.G -gt $c.R + 30) "edge $c middle $c2"; Check 'without taking over the keyboard' ($front -eq [T.W]::GetForegroundWindow())
+    # can he press something that is under his own panel?
+    Start-Sleep 6; Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase; Press; for ($i = 0; $i -lt 50 -and -not (Seen); $i++) { Start-Sleep -Milliseconds 100 }; Start-Sleep -Milliseconds 900
+    $under = [Windows.Automation.AutomationElement]::FromPoint((New-Object Windows.Point 512, 60)); $mine2 = [int](Get-Content "$d\jarvis\pid.txt"); Check 'things under his panel can still be found' ($under.Current.ProcessId -ne $mine2) "$($under.Current.ClassName) $($under.Current.Name)"; Start-Sleep 8
     # one app's volume
     Start-Sleep 6; $loop = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile -Command "$p = New-Object Media.SoundPlayer C:\Windows\Media\Alarm01.wav; $p.PlayLooping(); Start-Sleep 40"'; Start-Sleep 6
     function Snd($b) { try { (Invoke-WebRequest 'http://127.0.0.1:8765/api/sound' -Method Post -Headers @{ 'X-Key'=$key } -Body (ConvertTo-Json $b -Compress) -UseBasicParsing).Content | ConvertFrom-Json } catch { Write-Host "sound: $_" } }

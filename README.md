@@ -144,6 +144,25 @@ Things to try:
 - "Clip that" presses the save keys of your clip recorder. Pick which one under **More > Jarvis**
 - "What does this error mean?" sends one picture of your screen to Groq. It's off until you tick **Let Jarvis look at my screen** at the PC
 
+### Working inside apps
+
+Tick **Let Jarvis click for me** from the PC Remote icon near the clock, and he can also press buttons, scroll and type in the window you're using. It's off until you tick it at the PC.
+
+- "Jarvis, click Settings", "scroll down" and "go back" work without any AI
+- "Jarvis, search this site for red shoes and open the first one" is worked out one step at a time, up to 20 steps
+- "Jarvis, show me where to change the theme" puts a glowing ring around the right button. "Walk me through adding a friend" does it one press at a time, and you do the pressing
+- "Jarvis, tell me when this is done" or "when it says ready" watches the window until it changes. Nothing about it goes to an AI
+- Say "stop" at any time, or grab the mouse. Say "no, I meant the other one" to put him right, and his name to cut him off while he talks
+
+These rules are checked on the PC itself, so nothing the AI or a web page says can change them:
+
+- He never presses anything about deleting, removing, clearing, buying or paying, not even if you say yes. He leaves "OK" alone when the window mentions deleting
+- He asks before sending, posting, saving, closing, installing or accepting, and before typing anywhere except a search box
+- He stays out of password boxes, card numbers, the address bar, terminals, the registry, password managers, and windows that mention banking or checkouts
+- Buttons without a name are left alone, because he can't tell what they do
+
+The names of the buttons and the words on the window go to Groq, and never to a backup or a shared AI address. Groq's free plan covers about 300 steps a day. Lines that look like passwords or card numbers are left out first. He goes by the names of buttons, so games and other apps that draw their own won't work, and a button with a misleading name could still fool him.
+
 After an answer he keeps listening for about 5 seconds, so you can carry on without his name. He also speaks up when a download or 3D print finishes, or someone joins your Minecraft server. Both can be turned off under **More > Jarvis**.
 
 ## Memory
