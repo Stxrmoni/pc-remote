@@ -282,8 +282,9 @@ function Start-Tray {
     $c = $m.Items.Add('Cancel shutdown'); $c.add_Click({ $script:Pending = $null; $script:Night = $null; $script:NightMsg = '' })
     $script:JItem = $m.Items.Add('Listen for "Jarvis"'); $script:JItem.add_Click({ Set-Mark $JWake (-not (Test-Path $JWake)) })
     $script:JLoud = $m.Items.Add('Jarvis talks out loud'); $script:JLoud.add_Click({ Set-Mark $JQuiet (-not (Test-Path $JQuiet)) })
+    $script:JTeach = $m.Items.Add('Teach Jarvis my voice'); $script:JTeach.add_Click({ Set-Mark (Join-Path $Dir 'jarvis-teach.txt') $true })
     $m.add_Opening({
-      foreach ($i in $script:JItem, $script:JLoud) { $i.Visible = Test-Path (Join-Path $JDir 'ready.txt') }
+      foreach ($i in $script:JItem, $script:JLoud, $script:JTeach) { $i.Visible = Test-Path (Join-Path $JDir 'ready.txt') }
       $script:JItem.Checked = Test-Path $JWake; $script:JLoud.Checked = -not (Test-Path $JQuiet)
     })
     $n.ContextMenuStrip = $m; $n.Visible = $true; $script:Tray = $n
@@ -410,7 +411,7 @@ function Use-Jarvis($b) {
   if ($do -eq 'quiet') { Set-Mark $JQuiet ($b.on -eq $true) }
   if ($do -eq 'deaf') { Set-Mark $JWake $false }  # listening can be turned off from the phone, never on
   if ($do -eq 'remove') {
-    Stop-Jarvis; Start-Sleep 1; foreach ($f in $JLink, $JWake, $JQuiet) { Set-Mark $f $false }
+    Stop-Jarvis; Start-Sleep 1; foreach ($f in $JLink, $JWake, $JQuiet, (Join-Path $Dir 'jarvis-teach.txt')) { Set-Mark $f $false }
     foreach ($n in 'ready.txt','setup.txt') { Set-Mark (Join-Path $JDir $n) $false }
     # Thousands of small files, so let Windows clear them in the background.
     if (Test-Path $JDir) { $old = "$JDir-old-$(Get-Random)"; try { Move-Item $JDir $old } catch { $old = $JDir }; if ($env:OS -eq 'Windows_NT') { Start-Process cmd.exe "/c rmdir /s /q `"$old`"" -WindowStyle Hidden } else { Remove-Item $old -Recurse -Force } }

@@ -1,7 +1,7 @@
 """Jarvis for PC Remote. Waits for the word "Jarvis" or a shortcut key, works out what you said on this PC, passes the words
 to your own PC Remote server, and speaks the answer. Sound never leaves this PC. The microphone is closed unless you turned on
 "Listen for Jarvis" or just pressed the shortcut."""
-import ctypes, json, math, os, queue, re, sys, threading, time, urllib.error, urllib.request
+import ctypes, difflib, json, math, os, queue, re, sys, threading, time, urllib.error, urllib.request
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.join(DIR, 'jarvis'); MODELS = os.path.join(HOME, 'models')
@@ -14,7 +14,7 @@ RATE, STEP = 16000, 1600  # a tenth of a second at a time
 WAKE = os.path.join(DIR, 'jarvis-wake.txt'); QUIET = os.path.join(DIR, 'jarvis-quiet.txt'); STATE = os.path.join(HOME, 'state.txt')
 KWS, ASR = os.path.join(MODELS, 'kws'), os.path.join(MODELS, 'asr')
 WORDS = ''.join(f'\u2581JA {x} :1.5 #0.25 @JARVIS\n' for x in ('R VI S', 'R VE S', 'R V IS', 'VI S', 'R VI CE'))  # ways the word can sound
-PIDFILE = os.path.join(HOME, 'pid.txt')
+PIDFILE = os.path.join(HOME, 'pid.txt'); VOICEFILE = os.path.join(HOME, 'my-voice.json'); TEACH = os.path.join(DIR, 'jarvis-teach.txt')
 WIN = os.name == 'nt'
 
 def log(t):
@@ -49,11 +49,24 @@ class Server:
             return self.post(path, body, device, timeout) if moved else {'say': 'I can\'t reach the server PC right now.'}
 
 # ---- Words
-NAME = r"(?:jarvis(?:'s|es)?|jarvi'?s|jarvus|jarves|javis|charvis|jervis|jarvice|jar ?vis|jarvi|darvis|chavis)"
+NAME = r"(?:jarvis(?:'s|es)?|jarvi'?s|jarvus|jarves|jarvas|javis|jahvis|jaavis|jovis|jarvice|jarvish|charvis|jervis|yarvis|yavis|jar ?vis|jarvi|darvis|garvis|chavis|jabis|jarbis|jarbeth|jarveth)"
+# Without a strong R it can come out as an ordinary word. Those only count at the very start of what was said.
+SOFT = r"^\W*(?:(?:hey|hi|ok|okay)\W+)?(?:job is|jobs|java'?s|java|jarva'?s|yarva'?s|yarva|jargons?|drivers|java is|jar is|jar of|jars)\b"
+MINE = None  # how it comes out when you say it, learned with "Teach Jarvis my voice"
+def learn_names():
+    global MINE
+    try: n = [x for x in json.load(open(VOICEFILE, encoding='utf8')).get('names', []) if isinstance(x, str) and x]
+    except (OSError, ValueError, AttributeError): n = []
+    MINE = r"^\W*(?:(?:hey|hi|ok|okay)\W+)?(?:" + '|'.join(re.escape(x) for x in n) + r")\b" if n else None
+def is_name(t, start=True): return bool(re.search(r'\b' + NAME + r'\b', t, re.I) or start and (re.search(SOFT, t, re.I) or MINE and re.search(MINE, t, re.I)))
+TAIL = r'(?:\b(?:and|then|also|plus|um+|uh+|to|the|my|with|open|play|close)|,)\W*$'  # you have not finished yet
 def tidy(heard, woke=False):
     """Drop the wake word and a few filler sounds from the start."""
     t = re.sub(r'\s+', ' ', heard).strip()
     t = re.sub(r'^\W*(?:(?:hey|hi|ok|okay|um+|uh+|so)[, ]+)*' + NAME + r'\b[\s,.!?-]*', '', t, flags=re.I)
+    if woke and not re.search(r'\b' + NAME + r'\b', t, re.I):
+        for x in (MINE, SOFT):
+            if x and re.search(x, t, re.I): t = re.sub(x + r'[\s,.!?-]*', '', t, count=1, flags=re.I); break
     if woke: t = re.sub(r'^.{0,60}?\b' + NAME + r'\b[\s,.!?-]*', '', t, flags=re.I)  # anything said just before his name
     if woke: t = re.sub(r'^\W*(?:arvis|rvis|vis|this|us|yes|is|his|service|the best|of us|office|ves|s)[,.!?]+\s*', '', t, flags=re.I)  # the tail of the wake word
     # Say "VC one" and it is written "VC One"; your channels are usually "VC1".
@@ -94,33 +107,38 @@ class Ears:
         with open(k('jarvis.txt'), 'w', encoding='utf8', newline='\n') as h: h.write(WORDS)
         self.kws = so.KeywordSpotter(tokens=k('tokens.txt'), encoder=k(f'encoder{e}.int8.onnx'), decoder=k(f'decoder{e}.onnx'), joiner=k(f'joiner{e}.int8.onnx'), num_threads=1, keywords_file=k('jarvis.txt'), provider='cpu')
         self.asr = so.OfflineRecognizer.from_transducer(encoder=a('encoder.int8.onnx'), decoder=a('decoder.int8.onnx'), joiner=a('joiner.int8.onnx'), tokens=a('tokens.txt'), model_type='nemo_transducer', num_threads=max(2, min(6, (os.cpu_count() or 4) // 2)))
-        c = so.VadModelConfig(); c.silero_vad.model = os.path.join(MODELS, 'silero_vad.onnx'); c.silero_vad.threshold = 0.5; c.silero_vad.min_silence_duration = 0.25; c.silero_vad.min_speech_duration = 0.15; c.sample_rate = RATE
+        c = so.VadModelConfig(); c.silero_vad.model = os.path.join(MODELS, 'silero_vad.onnx'); c.silero_vad.threshold = 0.35; c.silero_vad.min_silence_duration = 0.25; c.silero_vad.min_speech_duration = 0.15; c.sample_rate = RATE
         self.vad = so.VoiceActivityDetector(c, buffer_size_in_seconds=30); self.words(np.zeros(RATE, 'float32')); self.fresh()
-    def fresh(self): self.stream = self.kws.create_stream(); self.vad.reset(); self.said = self.calm = 0
+    def fresh(self): self.stream = self.kws.create_stream(); self.vad.reset(); self.said = self.calm = 0; self.early = True
     def began(self, a):
-        """True once per sentence, about a second in or when it ends, so the better listener can check how it started."""
+        """True when it is worth checking for the name: soon after you start talking, every half second while you do, and when you stop."""
         self.vad.accept_waveform(a)
         while not self.vad.empty(): self.vad.pop()
-        if self.vad.is_speech_detected(): self.said += 1; self.calm = 0; return self.said == 9
-        self.calm += 1; short = self.calm == 1 and 2 <= self.said < 9
-        if self.calm > 3: self.said = 0
-        elif short: self.said = 9
-        return short
+        if self.vad.is_speech_detected(): self.said += 1; self.calm = 0; self.early = self.said <= 11; return self.said >= 6 and self.said % 5 == 1
+        self.calm += 1; return self.calm == 1 and self.said >= 2 and not self.end()
+    def end(self): n, self.said = self.said, 0; return n < 2
     def woke(self, a):
         self.stream.accept_waveform(RATE, a); hit = False
         while self.kws.is_ready(self.stream):
             self.kws.decode_stream(self.stream)
             if self.kws.get_result(self.stream): hit = True; self.kws.reset_stream(self.stream)
         return hit
-    def named(self, a):
+    def named(self, a, start=True):
         """The quick listener is a bit too keen, so check that the word really was Jarvis."""
-        return bool(re.search(r'\b' + NAME + r'\b', self.words(a), re.I))
+        return is_name(self.words(a), start)
     def words(self, a):
         s = self.asr.create_stream(); s.accept_waveform(RATE, np.concatenate([np.zeros(RATE // 5, 'float32'), a, np.zeros(RATE // 3, 'float32')])); self.asr.decode_stream(s); return s.result.text.strip()
 
+class Even:
+    """Turns a quiet microphone up and a loud one down, slowly, using the loudest part of the last few seconds."""
+    def __init__(self): self.top, self.gain = 0.0, 1.0
+    def __call__(self, a):
+        a = a - a.mean(); loud = float(np.sqrt((a ** 2).mean())); self.top = max(loud, self.top * 0.985)
+        want = min(40.0, max(0.5, 0.09 / max(self.top, 0.0004))); self.gain = want if want < self.gain else self.gain + (want - self.gain) * 0.12
+        return np.clip(a * self.gain, -1, 1).astype('float32')
 class Mic:
     """The microphone. Open only while it is needed."""
-    def __init__(self): self.q, self.s, self.since = queue.Queue(), None, 0
+    def __init__(self): self.q, self.s, self.since, self.even = queue.Queue(), None, 0, Even()
     def open(self):
         if self.s: return
         import sounddevice as sd
@@ -134,12 +152,12 @@ class Mic:
             try: s.stop(); s.close()
             except Exception as e: log(f'mic close: {type(e).__name__}')
     def read(self, wait=0.5):
-        try: return self.q.get(timeout=wait)
+        try: return self.even(self.q.get(timeout=wait))
         except queue.Empty: return None
     def flush(self):
         while not self.q.empty(): self.q.get_nowait()
 
-def listen(ears, mic, head=None, first=5.0, most=15.0, pause=0.7, show=lambda v: None, enough=None):
+def listen(ears, mic, head=None, first=5.0, most=20.0, pause=0.9, show=lambda v: None, enough=None):
     """Record until you stop talking. Returns the sound, or None if nobody spoke."""
     got, spoke, maybe, quiet, t = ([head] if head is not None and len(head) else []), False, False, 0.0, 0.0; ears.vad.reset()
     lead = 0.9 if head is not None else 0  # the end of "Jarvis" itself does not count as you talking
@@ -195,8 +213,9 @@ class Speaker:
     def __init__(self, rate): self.rate, self.stop = rate, threading.Event()
     def chime(self, up=True):
         import sounddevice as sd
-        t = np.linspace(0, 0.09, int(self.rate * 0.09), False); f = (660, 990) if up else (880, 587)
-        a = np.concatenate([np.sin(2 * math.pi * h * t) * np.sin(math.pi * t / 0.09) for h in f]) * 0.16
+        n = int(self.rate * 0.42); t = np.arange(n) / self.rate; a = np.zeros(n)
+        for i, f in enumerate((293.7, 440.0, 587.3, 880.0) if up else (587.3, 440.0)):  # a quick rising chord as he lands
+            s = np.maximum(t - i * 0.045, 0); a += (np.sin(2 * math.pi * f * s) + 0.25 * np.sin(4 * math.pi * f * s)) * np.exp(-s * 13) * np.minimum(1, s / 0.006) * 0.085
         try: sd.play(a.astype('float32'), self.rate)
         except Exception as e: log(f'chime: {type(e).__name__}')
     def say(self, voice, text, show=lambda v: None):
@@ -269,6 +288,124 @@ class Orb:
             t = self.text if len(self.text) < 78 else self.text[:75] + '...'; c.create_text(84 * k, 34 * k, text=t, anchor='nw', fill='#eef1f4', font=('Segoe UI', 10), width=236 * k)
             self.level *= 0.8
         self.tk.after(40, self.tick)
+    def loop(self): self.tk.mainloop()
+class Stage:
+    """His entrance: he drops in at the top centre of the screen you are using, then opens out. Drawn here and handed to Windows, so it has soft edges and never takes the keyboard."""
+    W, H = 760, 236
+    COL = {'listen': (0.45, 0.93, 0.72), 'think': (1.0, 0.80, 0.42), 'talk': (0.50, 0.76, 1.0), 'load': (0.6, 0.65, 0.7)}
+    def __init__(self, k=None):
+        self.mode, self.text, self.level, self.loud, self.t0, self.out, self.on = '', '', 0.0, 0.0, 0.0, 0.0, False
+        self.ev, self.col, self.cache = threading.Event(), np.array(self.COL['listen'], 'float32'), {}
+        if WIN: self.window()
+        self.size(k or 1.0)
+    def show(self, mode, text=''): self.text = text; self.mode = mode; self.ev.set()
+    def hide(self): self.mode = ''
+    def size(self, k):
+        """Everything that stays the same is worked out once."""
+        self.k, self.w, self.h = k, int(self.W * k), int(self.H * k); y, x = np.mgrid[0:self.h, 0:self.w].astype('float32'); self.x, self.y = x / k - self.W / 2, y / k
+        self.cache.clear(); self.nx = self.x[0]; self.ny = self.y[:, 0]
+    @staticmethod
+    def ease(t): t = min(1.0, max(0.0, t)); return 1 - (1 - t) ** 3
+    @staticmethod
+    def spring(t): t = min(1.0, max(0.0, t)); return 1 - math.exp(-3.6 * t) * math.cos(6.5 * t) * (1 - t)
+    def draw(self, t, gone=0.0, words=None):
+        """One picture, t seconds in. gone goes from 0 to 1 as he leaves. Returns colour already multiplied by how solid it is."""
+        c, e, s = self.col, self.ease, self.spring; g = 1 - e(gone); drop, open_, lvl = s(t / 0.62), e((t - 0.26) / 0.5) * g, self.loud
+        cy = -46 + (54 + 46) * drop - 70 * e(gone); a = np.zeros((self.h, self.w), 'float32'); rgb = np.zeros((self.h, self.w, 3), 'float32')
+        # the panel
+        if open_ > 0.01:
+            hw, hh = 34 + 296 * open_, 30 + 32 * open_; my = cy + 14 * open_; qx, qy = np.abs(self.x) - hw + 34, np.abs(self.y - my) - hh + 30
+            d = np.minimum(np.maximum(qx, qy), 0) + np.sqrt(np.maximum(qx, 0) ** 2 + np.maximum(qy, 0) ** 2) - 30
+            sh = np.exp(-np.maximum(d, 0) ** 2 / 500) * (d > -2) * 0.34 * open_; a = np.maximum(a, sh)
+            body = np.clip(0.5 - d * self.k, 0, 1) * 0.93 * min(1, open_ * 1.6); top = np.clip((my + hh - self.y) / (2 * hh), 0, 1)
+            rgb = body[..., None] * (np.array([0.035, 0.075, 0.095], 'float32') + top[..., None] * np.array([0.045, 0.075, 0.09], 'float32')); a = body + a * (1 - body)
+            edge = np.exp(-(d + 1.2) ** 2 / 1.6) * open_ * (0.35 + 0.65 * np.exp(-self.x ** 2 / 26000)); rgb += edge[..., None] * c * 0.75; a = np.maximum(a, edge * 0.8)
+        light = np.zeros((self.h, self.w), 'float32')
+        # a line of light runs out along the top edge as he arrives
+        if t < 0.75: f = e(t / 0.5); light += np.exp(-self.y ** 2 / 9) * np.clip(1 - np.abs(self.x) / (380 * f + 1), 0, 1) * (1 - e((t - 0.25) / 0.5)) * 1.3
+        r = np.sqrt(self.x ** 2 + (self.y - cy) ** 2) + 0.01
+        # two rings spread when he lands
+        for n in (0.24, 0.40):
+            q = (t - n) / 0.75
+            if 0 < q < 1: light += np.exp(-(r - 20 - 150 * self.ease(q)) ** 2 / (7 + 40 * q)) * (1 - q) ** 2 * 0.75
+        # the wave, from him outwards, moving with the sound
+        if open_ > 0.3:
+            i0, i1 = np.searchsorted(self.ny, [cy - 36, cy + 36]); X = np.abs(self.nx); Y = self.ny[i0:i1, None]; env = np.clip((X - 34) / 60, 0, 1) * np.clip((306 * open_ - X) / 120, 0, 1)
+            amp = (4 + 26 * lvl) if self.mode != 'think' else 7
+            for n, (f, v, o) in enumerate(((0.045, 7.0, 0.85), (0.071, -9.5, 0.5), (0.028, 5.0, 0.45))):
+                yy = cy + env * amp * np.sin(X * f - t * v + n * 1.7) * (0.6 + 0.4 * np.sin(X * 0.017 + t * 2.1 + n)); light[i0:i1] += np.exp(-(Y - yy) ** 2 / (2.2 + 1.6 * n)) * o * np.clip((X - 30) / 30, 0, 1) * np.clip((300 * open_ - X) / 90, 0, 1)
+        # him
+        z = (19 + 7 * lvl + 1.2 * math.sin(t * 2.4)) * (0.4 + 0.6 * drop) * g; th = np.arctan2(self.y - cy, self.x)
+        swirl = 0.78 + 0.22 * np.sin(th * 3 + t * 3.2 + r * 0.16) * np.sin(th * 2 - t * 2.1); core = np.clip((z - r) * self.k * 0.6 + 0.5, 0, 1); light += np.exp(-np.maximum(r - z, 0) / (13 + 12 * lvl)) * 0.55 * g + np.exp(-(r - z - 7) ** 2 / 3) * 0.55 * g * swirl
+        light = np.minimum(light, 1.25); rgb += light[..., None] * c; hot = core * np.clip(1.15 - r / (z + 0.01) * 0.55, 0, 1) * swirl
+        rgb = rgb * (1 - core[..., None] * 0.9) + core[..., None] * c * 0.55 * swirl[..., None] + hot[..., None] * 0.62; a = np.maximum(a, np.minimum(1, np.maximum(light * 0.95, core)))
+        if words is not None and open_ > 0.75:
+            v = words[..., 0] * (open_ - 0.75) * 4 * g; rgb = rgb * (1 - v[..., None]) + v[..., None] * np.array([0.95, 0.98, 1.0], 'float32'); a = np.maximum(a, v)
+        a = np.clip(a, 0, 1); return np.minimum(np.clip(rgb, 0, 1), a[..., None]), a
+    def frame(self, now):
+        self.loud += (min(1.0, self.level * 7) - self.loud) * 0.35; self.level *= 0.86; self.col += (np.array(self.COL.get(self.mode, self.COL['talk']), 'float32') - self.col) * 0.16
+        rgb, a = self.draw(now - self.t0, (now - self.out) / 0.32 if self.out else 0.0, self.words()); return rgb, a
+    # -- Windows' side of it
+    def window(self):
+        from ctypes import wintypes as w
+        u, g = self.u, self.g = ctypes.WinDLL('user32'), ctypes.WinDLL('gdi32'); H, I = ctypes.c_void_p, ctypes.c_int
+        for f, res, args in ((u.CreateWindowExW, H, [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD, I, I, I, I, H, H, H, H]), (u.DefWindowProcW, ctypes.c_ssize_t, [H, w.UINT, ctypes.c_size_t, ctypes.c_ssize_t]), (u.ShowWindow, I, [H, I]), (u.SetWindowPos, I, [H, H, I, I, I, I, w.UINT]), (u.GetForegroundWindow, H, []),
+            (u.MonitorFromWindow, H, [H, w.DWORD]), (u.GetMonitorInfoW, I, [H, H]), (u.UpdateLayeredWindow, I, [H, H, H, H, H, H, w.DWORD, H, w.DWORD]), (u.PeekMessageW, I, [H, H, w.UINT, w.UINT, w.UINT]), (u.DispatchMessageW, ctypes.c_ssize_t, [H]), (u.DrawTextW, I, [H, w.LPCWSTR, I, H, w.UINT]),
+            (g.CreateCompatibleDC, H, [H]), (g.CreateDIBSection, H, [H, H, w.UINT, H, H, w.DWORD]), (g.SelectObject, H, [H, H]), (g.DeleteObject, I, [H]), (g.CreateFontW, H, [I] * 13 + [w.LPCWSTR]), (g.SetTextColor, w.DWORD, [H, w.DWORD]), (g.SetBkMode, I, [H, I]), (g.GdiFlush, I, [])): f.restype, f.argtypes = res, args
+        P = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, H, w.UINT, ctypes.c_size_t, ctypes.c_ssize_t); self.proc = P(lambda h, m, a, b: u.DefWindowProcW(h, m, a, b))
+        class WC(ctypes.Structure): _fields_ = [('style', w.UINT), ('proc', P), ('a', I), ('b', I), ('inst', H), ('icon', H), ('cur', H), ('bg', H), ('menu', w.LPCWSTR), ('name', w.LPCWSTR)]
+        self.wc = WC(proc=self.proc, name='PCRemoteJarvis'); u.RegisterClassW(ctypes.byref(self.wc))
+        self.hw = u.CreateWindowExW(0x08000000 | 0x80000 | 0x80 | 0x20 | 0x8, 'PCRemoteJarvis', 'Jarvis', 0x80000000, 0, 0, 10, 10, None, None, None, None)  # never focus, clicks go through, no taskbar button
+        if not self.hw: raise OSError('no window')
+        self.pics = []
+    def picture(self, w, h):
+        """A drawing surface shared with Windows."""
+        dc = self.g.CreateCompatibleDC(None); b = (ctypes.c_byte * 40)(); np.frombuffer(b, 'int32')[:4] = [40, w, -h, 1 | 32 << 16]; bits = ctypes.c_void_p()
+        bm = self.g.CreateDIBSection(dc, ctypes.byref(b), 0, ctypes.byref(bits), None, 0); self.g.SelectObject(dc, bm); return dc, bm, np.frombuffer((ctypes.c_byte * (w * h * 4)).from_address(bits.value), 'uint8').reshape(h, w, 4)
+    def place(self):
+        """Top centre of whichever screen you are working on."""
+        m = self.u.MonitorFromWindow(self.u.GetForegroundWindow(), 1); info = (ctypes.c_long * 10)(); info[0] = 40; k = 1.0
+        if self.u.GetMonitorInfoW(m, ctypes.byref(info)): l, t, r, b = info[5:9]
+        else: l, t, r, b = 0, 0, self.u.GetSystemMetrics(0), self.u.GetSystemMetrics(1)
+        try: d = ctypes.c_uint(); ctypes.WinDLL('shcore').MonitorFromPoint; ctypes.WinDLL('shcore').GetDpiForMonitor(ctypes.c_void_p(m), 0, ctypes.byref(d), ctypes.byref(ctypes.c_uint())); k = d.value / 96
+        except Exception: k = self.u.GetDpiForSystem() / 96 if hasattr(self.u, 'GetDpiForSystem') else 1.0
+        k = min(1.6, max(1.0, k), (r - l) / self.W)
+        if abs(k - self.k) > 0.01 or not self.pics:
+            for dc, bm, _ in self.pics: self.g.DeleteObject(bm)
+            self.size(k); self.pics = [self.picture(self.w, self.h), self.picture(self.w, self.h)]; self.font = self.g.CreateFontW(-int(17 * k), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 4, 0, 'Segoe UI')
+        self.at = (int((l + r) / 2 - self.w / 2), t)
+    def words(self):
+        t = self.text.strip() or {'listen': 'Listening', 'think': 'Thinking', 'talk': ''}.get(self.mode, '')
+        if not WIN or not t: return None
+        if t not in self.cache:
+            dc, _, px = self.pics[1]; px[:] = 0; g = self.g; g.SelectObject(dc, self.font); g.SetTextColor(dc, 0xFFFFFF); g.SetBkMode(dc, 1); k = self.k
+            r = (ctypes.c_long * 4)(int((self.W / 2 - 296) * k), int(86 * k), int((self.W / 2 + 296) * k), int(122 * k)); self.u.DrawTextW(dc, t, -1, ctypes.byref(r), 0x1 | 0x4 | 0x20 | 0x800 | 0x8000); g.GdiFlush(); self.cache = {t: px[..., :1].astype('float32') / 255}
+        return self.cache[t]
+    def put(self, rgb, a):
+        dc, _, px = self.pics[0]; px[..., 0], px[..., 1], px[..., 2], px[..., 3] = rgb[..., 2] * 255, rgb[..., 1] * 255, rgb[..., 0] * 255, a * 255
+        pos, size, src, how = (ctypes.c_long * 2)(*self.at), (ctypes.c_long * 2)(self.w, self.h), (ctypes.c_long * 2)(0, 0), (ctypes.c_ubyte * 4)(0, 0, 255, 1)
+        return self.u.UpdateLayeredWindow(self.hw, None, ctypes.byref(pos), ctypes.byref(size), dc, ctypes.byref(src), 0, ctypes.byref(how), 2)
+    def loop(self):
+        msg = (ctypes.c_byte * 64)(); bad = False
+        while True:
+            while self.u.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1): self.u.DispatchMessageW(ctypes.byref(msg))
+            if not self.mode and not self.on: self.ev.wait(0.25); self.ev.clear(); continue
+            try:
+                now = time.time()
+                if self.mode and not self.on: self.on = True; self.out = 0.0; self.t0 = now; self.col[:] = self.COL.get(self.mode, self.COL['listen']); self.place()
+                elif self.mode: self.out = 0.0
+                elif not self.out: self.out = now
+                ok = self.put(*self.frame(now))
+                if now == self.t0: self.u.ShowWindow(self.hw, 4)
+                if now == self.t0 or int(now * 2) != int((now - 0.04) * 2): self.u.SetWindowPos(self.hw, -1, 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
+                if not ok and not bad: bad = True; log('window: Windows did not draw it')
+                if self.out and now - self.out > 0.32: self.on = False; self.u.ShowWindow(self.hw, 0); continue
+                time.sleep(max(0.012, 0.033 - (time.time() - now)))
+            except Exception as e:
+                if not bad: bad = True; log(f'window: {type(e).__name__}: {e}')
+                time.sleep(0.2)
+                if not self.mode: self.on = False; self.u.ShowWindow(self.hw, 0)
+
 class NoOrb:
     def show(self, *a): pass
     def hide(self): pass
@@ -288,9 +425,31 @@ class Jarvis:
         try: self.speaker.say(self.voice, t, self.level)
         except Exception as e: log(f'speaking: {type(e).__name__}: {e}'); time.sleep(1.5)
     def hear(self, head=None, first=5.0):
-        self.orb.show('listen'); a = listen(self.ears, self.mic, head, first, show=self.level, enough=None if head is None else lambda x: tidy(self.ears.words(x), True))
-        if a is None: return ''
-        self.orb.show('think'); return self.ears.words(a)
+        """What you said. If it ends with "and" or a comma, he waits for the rest."""
+        text = ''
+        for n in range(4):
+            self.orb.show('listen', text); a = listen(self.ears, self.mic, None if n else head, 3.0 if n else first, show=self.level, enough=None if n or head is None else lambda x: tidy(self.ears.words(x), True))
+            if a is None: break
+            text = (text + ' ' + self.ears.words(a)).strip()
+            if not re.search(TAIL, text, re.I): break
+        if text: self.orb.show('think', text)
+        return text
+    def teach(self):
+        """Hear you say his name six times and remember how it comes out. Only those few words are kept, never the sound."""
+        os.remove(TEACH); self.mic.open(); self.talk('Say my name each time you see the light. Six times.'); heard, new, knew = 0, [], 0
+        for i in range(6):
+            time.sleep(0.3); self.mic.flush(); self.orb.show('listen', f'Say "Jarvis" ({i + 1} of 6)'); a = listen(self.ears, self.mic, None, 6.0, 4.0, 0.6, self.level)
+            if a is None: continue
+            t = re.sub(r"[^a-z' ]", '', self.ears.words(a).lower()).strip(); t = re.sub(r'^(?:hey|hi|ok|okay) ', '', t)
+            if not t: continue
+            heard += 1; self.orb.show('think', 'Got it')
+            if is_name(t): knew += 1
+            elif len(t) > 3 and len(t.split()) < 4 and difflib.SequenceMatcher(None, t.replace(' ', ''), 'jarvis').ratio() >= 0.4 and t not in new: new.append(t)
+        try: old = json.load(open(VOICEFILE, encoding='utf8')).get('names', [])
+        except (OSError, ValueError, AttributeError): old = []
+        with open(VOICEFILE, 'w', encoding='utf8') as h: json.dump({'names': list(dict.fromkeys([*new, *old]))[:20]}, h)
+        learn_names()
+        self.talk('I could hardly hear you. Check which microphone Windows is using, then try again.' if heard < 3 else f'Thank you. I learned {len(new)} new way{"" if len(new) == 1 else "s"} you say it.' if new else 'Thank you. I heard you clearly.' if knew >= 4 else 'I heard you, but some of those did not sound like my name. Try again a little slower.')
     def answer(self):
         """A reply to a question Jarvis just asked."""
         self.mic.open(); self.mic.flush(); self.speaker.chime(); time.sleep(0.2); self.mic.flush(); return self.hear(first=6.0)
@@ -305,7 +464,7 @@ class Jarvis:
     def reply(self, r, depth=0):
         say = str(r.get('say') or r.get('error') or 'Done.')
         if r.get('choices') and depth < 2:
-            c = r['choices'][:5]; self.talk(f'{say.split(".")[0]}. ' + ', '.join(f'{["first", "second", "third", "fourth", "fifth"][i]}, {re.sub(r" [(].*", "", x["label"])}' for i, x in enumerate(c)) + '. Which one?')
+            c = r['choices'][:5]; self.talk(re.sub(r'\s*Which one\?\s*$', '', say) + ' ' + ', '.join(f'{["first", "second", "third", "fourth", "fifth"][i]}, {re.sub(r" [(].*", "", x["label"])}' for i, x in enumerate(c)) + '. Which one?')
             x = pick(self.answer(), c)
             return self.reply(self.server.post('choice', {'do': x['do'], 'name': x['name']}), depth + 1) if x else self.talk('Left it alone.')
         self.talk(say)
@@ -322,7 +481,8 @@ class Jarvis:
         while not self.quit.is_set():
             try:
                 on = os.path.exists(WAKE)
-                if self.pressed.is_set():
+                if os.path.exists(TEACH): self.busy = True; self.teach()
+                elif self.pressed.is_set():
                     self.pressed.clear(); self.busy = True; self.orb.show('listen'); self.mic.open(); self.mic.flush(); self.speaker.chime(); time.sleep(0.2); self.mic.flush(); self.turn()
                 elif on:
                     if self.mic.s and time.time() - self.mic.since > 600: self.mic.close()  # every 10 minutes, follow any change of microphone
@@ -333,8 +493,8 @@ class Jarvis:
                         continue
                     last = 0.0; ring = (ring + [a])[-20:]
                     hit = self.ears.woke(a)
-                    if not (self.ears.began(a) or hit) or not self.ears.named(np.concatenate(ring)): continue
-                    self.busy = True; self.speaker.chime(); self.turn(np.concatenate(ring))
+                    if not (self.ears.began(a) or hit) or not self.ears.named(np.concatenate(ring), hit or self.ears.early): continue
+                    self.busy = True; self.orb.show('listen'); self.speaker.chime(); self.turn(np.concatenate(ring))
                 else:
                     if self.mic.s: self.mic.close()
                     ring = []; self.pressed.wait(0.4); wait = 1.0; continue
@@ -382,8 +542,12 @@ def main():
         except Exception: pass
     with open(PIDFILE, 'w') as h: h.write(str(os.getpid()))
     state('starting')
-    try: orb = Orb()
-    except Exception as e: log(f'window: {type(e).__name__}: {e}'); orb = NoOrb()
+    learn_names()
+    try: orb = Stage()
+    except Exception as e:
+        log(f'window: {type(e).__name__}: {e}')
+        try: orb = Orb()  # the plain one in the corner
+        except Exception: orb = NoOrb()
     box = {}
     def work():
         try: j = box['j'] = Jarvis(orb)
@@ -393,5 +557,5 @@ def main():
         try: j.run()
         except BaseException as e: log(f'stopped: {type(e).__name__}: {e}'); state('problem: stopped'); os._exit(1)
     if isinstance(orb, NoOrb): work()
-    else: threading.Thread(target=work, daemon=True).start(); orb.tk.mainloop()
+    else: threading.Thread(target=work, daemon=True).start(); orb.loop()
 if __name__ == '__main__': main()

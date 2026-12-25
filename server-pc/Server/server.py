@@ -1354,7 +1354,55 @@ def ask(text, taught=False):
     r = answer_to(text, taught)
     if not r.pop('unlogged', False) and not taught and text.strip(): note_down(re.sub(r'\s+', ' ', text).strip(), r.get('say', ''))
     return r
+# ---- Several jobs in one request, like "turn it down, open Siege and tell me the weather"
+GO = r"(?:open|launch|load|join|start|hop on|get on|play|watch)"
+CLAUSE = GO[:-1] + r"|put|find (?:my|the)|close|quit|exit|kill|shut|turn|set|volume|mute|unmute|pause|resume|skip|lock|sleep|restart|reboot|google|search|look up|remember|type|make a|write|louder|quieter|stop|next song|what|whats|what's|who|how|is|are|do i|tell me)"
+SPLIT = re.compile(r"(?:\s*[.;,!?]+\s*|\s+)(?:(?:and|then|also|plus|next|after that)\b[\s,]*)*(?:(?:please|can you|could you|just|also|now|i want you to)\b[\s,]*)*(?=" + CLAUSE + r"\b)", re.I)
+def chores(text):
+    """Cut a request into separate jobs. Returns None if it is just one, or if it is safer to read it as a whole."""
+    t = ' ' + ' '.join(words(text)) + ' '
+    if re.search(r' (don t|dont|do not|never|when|once|if|unless|until|after|as soon as|before|while|everything|all my apps) ', t): return
+    parts, at = [], 0
+    for m in SPLIT.finditer(text):
+        had = text[at:m.start()].strip(' ,.')
+        if not had: continue
+        if not re.search(r'[.;,!?]|\b(?:and|then|also|plus|next)\b', m[0], re.I):  # nothing between them, as speech is sometimes written
+            if not re.match(r"(?:close|mute|unmute|pause|turn (?:it|the volume|the sound)|set the volume)\b", text[m.end():], re.I) or len(had.split()) < 2 or re.search(r"\b(?:to|you|please|and|then|me|the|a|my|force|just|also|now|i|want|did|last|of|for|with|called|like)$", had, re.I): continue
+        parts.append(had); at = m.end()
+    parts.append(text[at:].strip(' ,.')); parts = [re.sub(r'^put on (?!the |my |it )', 'play ', x, flags=re.I) for x in parts if x]
+    def strong(x):  # clearly a new job, even after a song title or something to remember
+        m = re.match(rf'(?:{GO}|close|quit|exit|kill) (.+)$', x, re.I)
+        if m: return bool(find(m[1])[0]) or bool(re.match(r'play ', x, re.I))
+        return bool(re.match(r'(?:volume \d|volume (?:up|down)|turn (?:it|the volume|the music|the sound)|set the volume|mute|unmute|pause|lock(?: the pc| my pc| it)?$|skip|shut ?down)\b', x, re.I))
+    out = []
+    for x in parts:
+        last = out[-1] if out else ''
+        if last and re.match(r'(?:type|make a|write)\b', last, re.I): out[-1] = last + ' and ' + x; continue  # everything after "type" is what to type
+        if last and re.match(r'(?:remember|google|search|look up|play|watch)\b', last, re.I) and not strong(x): out[-1] = last + ' and ' + x; continue
+        if re.fullmatch(r'(?:open|launch|load|join|start|play|watch|close|set|turn|shut)', x, re.I) and last: out[-1] = last + ' and ' + x; continue
+        go = rf'(?:{GO} |turn (?:it |my pc |the pc |my computer |the computer )?on\b|wake|boot)'
+        if last and re.match(go, last, re.I) and re.match(go, x, re.I): out[-1] = last + ' and ' + x; continue  # opening things together is one job
+        out.append(x)
+    if len(out) < 2: return
+    power = r' (?:shut ?down|restart|reboot|sleep|power off|turn (?:it |my pc |the pc |the computer )?off|good ?night|done for the night) $| shut ?down (?:my |the )?(?:pc|computer|in|at) '
+    if any(re.search(power, ' ' + ' '.join(words(x)) + ' ') for x in out[:-1]): return
+    return out
+def do_chores(jobs, taught, home):
+    """One after the other. If one of them needs a yes, that question comes last."""
+    said, asks = [], None
+    for x in jobs:
+        if home: ctx.dev = home
+        try: r = answer_to(x, taught)
+        except (Offline, Refused, ValueError) as e: r = {'say': str(e)}
+        if r.get('confirm') or r.get('choices'):
+            if asks: said.append(f'I have not done this yet: {x}.')
+            else: asks = r
+        elif r.get('say') and r['say'] not in said: said.append(r['say'])
+    return {**(asks or {}), 'say': ' '.join(said + ([asks['say']] if asks else []))}
+
 def answer_to(text, taught=False):
+    if not re.match(r'\W*(?:type|write|make)\b', text, re.I): text = re.sub(r'\b(?:um+|uh+|erm+|hmm+)\b[,.]?\s*', '', text, flags=re.I) or text
+    text = re.sub(r'(^\W*|\b(?:and|then) |[,.] ?)put on (?!the |my |it\b)', r'\1play ', text, flags=re.I)
     # Speech often adds an ending, and "closed Discord" must never open it.
     text = re.sub(r'(^\W*|\b(?:and|then) |, ?)(open|close|play|launch|mute|pause)(?:s|d|ed)\b(?= \w)', r'\1\2', text, flags=re.I)
     m = re.match(r"\W*(?:ok |okay |hey )?(?:when|whenever|if) i say[,:]? [\"'\u201c]?(.+?)[\"'\u201d]?[,:]? (?:then |you should |please |i want you to )*((?:" + VERBS + r")\b.+)$", text.strip(), re.I)
@@ -1365,6 +1413,11 @@ def answer_to(text, taught=False):
         with lock: cfg['phrases'] = [p for p in phrases() if p['say'] != norm(m[1])]; save()
         return {'say': 'Forgotten.'}
     if not taught and (do := learned(text)): return ask(do, True)
+    if len(text) < 600:
+        here = D(); one = which(text); two = one != text and (which(one) != one or not re.search(r"\b(?:on|for) (?:my |the |our )?[\w' ]{2,30}(?:pc|computer|laptop)\b", text, re.I)); ctx.dev = here if two or one == text else ctx.dev
+        body = text if two else one  # a PC named once goes for the whole request
+        if (jobs := chores(body)): return do_chores(jobs, taught, here if two else None)
+        ctx.dev = here
     if re.search(r'^(help|what can (you|i) (do|say|ask).*)$', norm(text)): return {'say': HELP}
     t = ' ' + ' '.join(words(text)) + ' '
     if ' server ' in t and ' minecraft ' not in t and not find(text)[0] and re.search(r' (restart|reboot|shut ?down|turn|off) ', t):
@@ -1460,7 +1513,7 @@ def careful(t):
         return
     if re.search(r' (leave|hang up|end|get off|disconnect)(?: from)?(?: the| my| this)* (?:vc|call|voice|voice chat|voice channel|vc ?\d+) ', t): return {'say': 'I can\'t leave a call by itself. Say "close Discord" to leave it.'}
     if re.match(LEAD + r'(?:close|quit|kill|exit)(?: out of)? (?:everything|all|every) ', t): return {'say': 'I close apps by name, so nothing gets closed by mistake. Say something like "close Discord and Siege", or use What\'s open.'}
-    m = re.match(LEAD + r'(?:shut ?down|shut|stop playing|stop|end|leave|get off|get out of|close down|exit out of|turn off|switch off) (.+?)(?: (?:on|for) (?:the |my )?(?:pc|computer))? $', t)
+    m = re.match(LEAD + r'(?:shut ?down|shut|stop playing|stop|end|leave|get off|get out of|close down|exit out of|turn off|switch off) (?!and |then )(.+?)(?: (?:on|for) (?:the |my )?(?:pc|computer))? $', t)
     if m and not re.fullmatch(A_PC, m[1]) and ' server ' not in t and known(m[1]): return shut(m[1])
     if re.search(r' (minimi[sz]e|maximi[sz]e|uninstall|reinstall|delete|remove|update|restart|reboot|stop|end|leave|get off|shut) ', t) and not re.search(r' (open|launch|play|join|start|load|watch|google|search) ', t) and (ids := find(t)[0]):
         return {'say': f'I can open or close {names(ids)[0]}, but not that. I did not do anything.'}
@@ -1476,6 +1529,9 @@ def quick(t):
         mins = max(1, min(720, round(n * (60 if m[2][0] == 'h' else 1))))
         return {'say': f'Shut down {D().name} in {mins} minutes?', 'confirm': f'timer:{mins}', 'device': D().c['id']}
     if (r := careful(t)): return r
+    now = datetime.datetime.now()
+    if re.search(r' (?:what s|whats|what is|what|tell me) (?:the )?time(?: is it)?(?: now| right now)? $', t): return {'say': f'It is {now.strftime("%I:%M %p").lstrip("0").lower()}.'}
+    if re.search(r' (?:what s|whats|what is|what|tell me) (?:the |today s |todays )?(?:date|day)(?: is it)?(?: today)? $', t): return {'say': f'It is {now.strftime("%A")} {now.day} {now.strftime("%B")}.'}
     done = r'(?:when|once|after|as soon as) (?:the |my |its |it s |it |all |everything |every |this |that |they |theyre |they re )*(?:game |steam |ubisoft |epic )?(?:(?:downloads?|updates?|installs?)(?: is| are| s| has| have)?(?: all)?(?: done| finish(?:es|ed)?| complete[sd]?| over)?|(?:is |are |has )?(?:done|finish(?:es|ed)?) (?:downloading|updating|installing))'
     if re.search(r' (don t|dont|do not|never|cancel) ', t) and re.search(' ' + done + ' ', t): arm(False); return {'say': f'OK, {D().name} will stay on after the downloads.'}
     if re.search(' ' + done + ' ', t) or (re.search(DONE, t) and re.search(OFF + r'| (?:tell me|let me know|alert me|message me|notify me|ping me) ', t)):
@@ -1531,7 +1587,9 @@ def several(t):
     OPEN, PLAY = 'open|launch|load|join|start|hop on|get on', 'play|watch'
     parts = [p.strip() for p in re.split(rf' (?:(?:and then|and also|then|and|also) )?(?=(?:{OPEN}|{PLAY}) )', t)]
     jobs = [re.fullmatch(rf'({OPEN}|{PLAY})(?: (.+))?', p) for p in parts]
-    if sum(bool(j) for j in jobs) < 2 or any(j and not j[2] for j in jobs): return
+    n = sum(bool(j) for j in jobs); one = next((j for j in jobs if j), None) if n == 1 else None
+    if n < 1 or any(j and not j[2] for j in jobs): return
+    if one and (one[1] in ('play', 'watch') or ' and ' not in one[2] or any(len(leftover(x)) > 2 for x in one[2].split(' and '))): return
     if any(p and not j and leftover(p) for p, j in zip(parts, jobs)): return
     ids, tune, missing = [], None, []
     for j in filter(None, jobs):
@@ -1544,8 +1602,10 @@ def several(t):
             elif bare and not tune: q = re.sub(r'^(me |us )?(some )?', '', bare); tune = find_video(q) if tube else show_of(q) if j[1] == 'watch' else find_tune(q)
             continue
         for item in re.split(r' and ', body):
-            got = find(item)[0]
-            if got: ids += got
+            got, rest = find(item)
+            if got:
+                ids += got
+                if len(leftover(rest)) in (1, 2) and len(rest.split()) < 5: missing.append(' '.join(leftover(rest)))  # "Discord, Spotify": say so if one is not there
             elif leftover(item): missing.append(item)
     if missing:
         got = ai('open ' + ' and '.join(missing))

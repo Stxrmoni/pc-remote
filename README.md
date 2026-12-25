@@ -131,7 +131,7 @@ Then open the `https://...ts.net:8443` address it shows, with `/#` and your key 
 
 A voice for your main PC. Say "Jarvis, open Siege", or press **Ctrl + Alt + J** and just talk. He answers out loud.
 
-Set him up from your phone under **More > Jarvis**. He downloads about 1.3 GB, uses about 2 GB of disk space and about 1.6 GB of memory while running, and doesn't need admin rights. To have him wait for his name, right-click the PC Remote icon near the clock and tick **Listen for "Jarvis"**. His microphone can only be turned on there, never from a phone.
+Set him up from your phone under **More > Jarvis**. He downloads about 1.3 GB, uses about 2 GB of disk space and about 1.6 GB of memory while running, and doesn't need admin rights. To have him wait for his name, right-click the PC Remote icon near the clock and tick **Listen for "Jarvis"**. His microphone can only be turned on there, never from a phone. If he misses his name, choose **Teach Jarvis my voice** in the same menu.
 
 Everything he hears is worked out on the PC. Only the words go to your own server, which treats them like something you typed. His parts have fixed versions and are checked before they're used.
 

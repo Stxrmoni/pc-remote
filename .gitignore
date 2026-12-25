@@ -3,6 +3,7 @@ config.json
 config.json.tmp
 memory.json*
 jarvis.json
+my-voice.json
 *.bak
 key.txt
 pin.txt
