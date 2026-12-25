@@ -24,11 +24,15 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - uses: LABSN/sound-ci-helpers@v1  # a pretend microphone and speakers
       - shell: powershell
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\jarvis.ps1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: jarvis-window
-          path: jarvis-window.png
+          path: |
+            jarvis-window.png
+            screen.png
+            sides.png
           if-no-files-found: ignore

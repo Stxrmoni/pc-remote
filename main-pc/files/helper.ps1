@@ -76,6 +76,59 @@ namespace PCR {
   }
 }
 '@
+$SndCode = @'
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices;
+namespace PCR {
+  // Each app's own volume, and which speakers Windows uses.
+  [Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown), ComImport] interface ISCol { [PreserveSig] int Count(out uint n); [PreserveSig] int Item(uint i, out ISDev d); }
+  [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown), ComImport] interface ISDev {
+    [PreserveSig] int Activate(ref Guid id, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); [PreserveSig] int Props(int mode, out ISProps p); [PreserveSig] int Id([MarshalAs(UnmanagedType.LPWStr)] out string id); }
+  [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown), ComImport] interface ISEnum { [PreserveSig] int All(int flow, int mask, out ISCol c); [PreserveSig] int Default(int flow, int role, out ISDev d); }
+  [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class SEnumObj { }
+  [StructLayout(LayoutKind.Sequential)] struct SKey { public Guid f; public int id; }
+  [StructLayout(LayoutKind.Sequential)] struct SVal { public ushort vt, a, b, c; public IntPtr p; public IntPtr q; }
+  [Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown), ComImport] interface ISProps { [PreserveSig] int a(); [PreserveSig] int b(); [PreserveSig] int Get(ref SKey k, out SVal v); }
+  [Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown), ComImport] interface ISMan { [PreserveSig] int a(); [PreserveSig] int b(); [PreserveSig] int List(out ISList l); }
+  [Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown), ComImport] interface ISList { [PreserveSig] int Count(out int n); [PreserveSig] int Get(int i, out ISOne s); }
+  [Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown), ComImport] interface ISOne {
+    [PreserveSig] int State(out int s); [PreserveSig] int b(); [PreserveSig] int c(); [PreserveSig] int d(); [PreserveSig] int e(); [PreserveSig] int f(); [PreserveSig] int g(); [PreserveSig] int h(); [PreserveSig] int i();
+    [PreserveSig] int j(); [PreserveSig] int k(); [PreserveSig] int Pid(out uint p); [PreserveSig] int IsSystem(); }
+  [Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown), ComImport] interface ISVol { [PreserveSig] int Set(float v, ref Guid g); [PreserveSig] int Get(out float v); [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, ref Guid g); [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool m); }
+  [Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown), ComImport] interface ISPol { [PreserveSig] int a(); [PreserveSig] int b(); [PreserveSig] int c(); [PreserveSig] int d(); [PreserveSig] int e(); [PreserveSig] int f(); [PreserveSig] int g(); [PreserveSig] int h(); [PreserveSig] int i(); [PreserveSig] int j(); [PreserveSig] int Default([MarshalAs(UnmanagedType.LPWStr)] string id, int role); }
+  [ComImport, Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")] class SPolObj { }
+  public class SndApp { public string name; public int level; public bool muted; public List<uint> ids = new List<uint>(); }
+  public static class Snd {
+    [DllImport("ole32.dll")] static extern int PropVariantClear(ref SVal v);
+    static ISEnum E() { return (ISEnum)(object)new SEnumObj(); }
+    static string NameOf(uint pid) {
+      if (pid == 0) return "";
+      try { using (Process p = Process.GetProcessById((int)pid)) { string n = ""; try { n = p.MainModule.FileVersionInfo.FileDescription; } catch { } if (string.IsNullOrWhiteSpace(n)) n = p.ProcessName; return n.Trim(); } } catch { return ""; }
+    }
+    static void Each(Action<uint, ISVol> f) {
+      ISCol c; if (E().All(0, 1, out c) != 0) return; uint n; c.Count(out n);
+      for (uint d = 0; d < n; d++) {
+        ISDev dev; if (c.Item(d, out dev) != 0) continue; Guid g = typeof(ISMan).GUID; object o; if (dev.Activate(ref g, 23, IntPtr.Zero, out o) != 0) continue;
+        ISList l; if (((ISMan)o).List(out l) != 0) continue; int m; l.Count(out m);
+        for (int i = 0; i < m; i++) { ISOne s; if (l.Get(i, out s) != 0) continue; int st; s.State(out st); uint pid; if (st == 2 || s.Pid(out pid) < 0 || pid == 0) continue; f(pid, (ISVol)s); }
+      }
+    }
+    public static List<SndApp> Apps() {
+      Dictionary<string, SndApp> all = new Dictionary<string, SndApp>(StringComparer.OrdinalIgnoreCase);
+      Each(delegate(uint pid, ISVol v) { string n = NameOf(pid); if (n == "") return; float f; bool m; v.Get(out f); v.GetMute(out m); SndApp a; if (!all.TryGetValue(n, out a)) { a = new SndApp(); a.name = n; all[n] = a; a.muted = m; } a.level = Math.Max(a.level, (int)Math.Round(f * 100)); a.ids.Add(pid); });
+      return new List<SndApp>(all.Values);
+    }
+    public static int App(string name, int level, int mute) {
+      int k = 0; Guid none = Guid.Empty; Each(delegate(uint pid, ISVol v) { if (!string.Equals(NameOf(pid), name, StringComparison.OrdinalIgnoreCase)) return; if (level >= 0) { v.Set(Math.Min(100, level) / 100f, ref none); v.SetMute(false, ref none); } if (mute >= 0) v.SetMute(mute == 1, ref none); k++; }); return k;
+    }
+    public static List<string[]> Devices() {
+      List<string[]> r = new List<string[]>(); ISCol c; if (E().All(0, 1, out c) != 0) return r; uint n; c.Count(out n); string now = ""; ISDev def; if (E().Default(0, 1, out def) == 0) def.Id(out now);
+      for (uint i = 0; i < n; i++) { ISDev d; if (c.Item(i, out d) != 0) continue; string id; d.Id(out id); ISProps p; string name = ""; if (d.Props(0, out p) == 0) { SKey k = new SKey(); k.f = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"); k.id = 14; SVal v; if (p.Get(ref k, out v) == 0) { if (v.vt == 31) name = Marshal.PtrToStringUni(v.p); PropVariantClear(ref v); } } r.Add(new string[] { id, name, id == now ? "1" : "" }); }
+      return r;
+    }
+    public static bool Use(string id) { ISPol p = (ISPol)(object)new SPolObj(); bool ok = true; for (int r = 0; r < 3; r++) ok &= p.Default(id, r) == 0; return ok; }
+  }
+}
+'@
 $Scr = @'
 using System; using System.Drawing; using System.Drawing.Imaging; using System.IO; using System.Runtime.InteropServices; using System.Threading;
 namespace PCR {
@@ -251,6 +304,7 @@ if (-not $Test) {
   Add-Type -TypeDefinition $Win
   try { Add-Type -TypeDefinition $Scr -ReferencedAssemblies System.Drawing; [void][PCR.Eye]::SetProcessDPIAware(); $script:Eye = $true } catch { Log "screen view not available: $_" }
   try { Add-Type -TypeDefinition $WndCode; $script:HasWnd = $true } catch { Log "window list not available: $_" }
+  try { Add-Type -TypeDefinition $SndCode; $script:HasSnd = $true } catch { Log "app volumes not available: $_" }
   Add-Type -Namespace PCR -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
 [DllImport("user32.dll")] public static extern bool LockWorkStation();
@@ -282,10 +336,11 @@ function Start-Tray {
     $c = $m.Items.Add('Cancel shutdown'); $c.add_Click({ $script:Pending = $null; $script:Night = $null; $script:NightMsg = '' })
     $script:JItem = $m.Items.Add('Listen for "Jarvis"'); $script:JItem.add_Click({ Set-Mark $JWake (-not (Test-Path $JWake)) })
     $script:JLoud = $m.Items.Add('Jarvis talks out loud'); $script:JLoud.add_Click({ Set-Mark $JQuiet (-not (Test-Path $JQuiet)) })
+    $script:JSee = $m.Items.Add('Let Jarvis look at my screen'); $script:JSee.add_Click({ Set-Mark $JLook (-not (Test-Path $JLook)) })
     $script:JTeach = $m.Items.Add('Teach Jarvis my voice'); $script:JTeach.add_Click({ Set-Mark (Join-Path $Dir 'jarvis-teach.txt') $true })
     $m.add_Opening({
-      foreach ($i in $script:JItem, $script:JLoud, $script:JTeach) { $i.Visible = Test-Path (Join-Path $JDir 'ready.txt') }
-      $script:JItem.Checked = Test-Path $JWake; $script:JLoud.Checked = -not (Test-Path $JQuiet)
+      foreach ($i in $script:JItem, $script:JLoud, $script:JSee, $script:JTeach) { $i.Visible = Test-Path (Join-Path $JDir 'ready.txt') }
+      $script:JSee.Checked = Test-Path $JLook; $script:JItem.Checked = Test-Path $JWake; $script:JLoud.Checked = -not (Test-Path $JQuiet)
     })
     $n.ContextMenuStrip = $m; $n.Visible = $true; $script:Tray = $n
   } catch { Log "tray icon not available: $_"; $script:Tray = $null }
@@ -334,7 +389,7 @@ function Get-Update {
   return $true
 }
 # ---- Jarvis: an optional voice for this PC, set up from your main phone. His microphone can only be turned on here, at the PC.
-$JDir = [IO.Path]::GetFullPath((Join-Path $Dir 'jarvis')); $JLink = Join-Path $Dir 'jarvis.json'; $JWake = Join-Path $Dir 'jarvis-wake.txt'; $JQuiet = Join-Path $Dir 'jarvis-quiet.txt'
+$JDir = [IO.Path]::GetFullPath((Join-Path $Dir 'jarvis')); $JLink = Join-Path $Dir 'jarvis.json'; $JWake = Join-Path $Dir 'jarvis-wake.txt'; $JQuiet = Join-Path $Dir 'jarvis-quiet.txt'; $JLook = Join-Path $Dir 'jarvis-look.txt'
 $JParts = 'jarvis.py','jarvis-setup.ps1','jarvis-requirements.txt'
 $script:JRun = $null; $script:JNext = (Get-Date).AddSeconds(4); $script:JFails = 0; $script:JSince = Get-Date; $script:JCheck = (Get-Date).AddSeconds(60); $script:JTries = 0; $script:JNew = $false
 function Read-Small([string]$f) { try { [IO.File]::ReadAllText($f).Trim() } catch { '' } }
@@ -409,9 +464,10 @@ function Use-Jarvis($b) {
   }
   if ($do -eq 'url' -and $okUrl -and (Test-Path $JLink)) { $k = (Get-Content $JLink -Raw | ConvertFrom-Json).key; [IO.File]::WriteAllText($JLink, (ConvertTo-Json @{ url=$url; key=$k })) }
   if ($do -eq 'quiet') { Set-Mark $JQuiet ($b.on -eq $true) }
+  if ($do -eq 'blind') { Set-Mark $JLook $false }  # the same goes for looking at the screen
   if ($do -eq 'deaf') { Set-Mark $JWake $false }  # listening can be turned off from the phone, never on
   if ($do -eq 'remove') {
-    Stop-Jarvis; Start-Sleep 1; foreach ($f in $JLink, $JWake, $JQuiet, (Join-Path $Dir 'jarvis-teach.txt')) { Set-Mark $f $false }
+    Stop-Jarvis; Start-Sleep 1; foreach ($f in $JLink, $JWake, $JQuiet, $JLook, (Join-Path $Dir 'jarvis-teach.txt')) { Set-Mark $f $false }
     foreach ($n in 'ready.txt','setup.txt') { Set-Mark (Join-Path $JDir $n) $false }
     # Thousands of small files, so let Windows clear them in the background.
     if (Test-Path $JDir) { $old = "$JDir-old-$(Get-Random)"; try { Move-Item $JDir $old } catch { $old = $JDir }; if ($env:OS -eq 'Windows_NT') { Start-Process cmd.exe "/c rmdir /s /q `"$old`"" -WindowStyle Hidden } else { Remove-Item $old -Recurse -Force } }
@@ -419,7 +475,7 @@ function Use-Jarvis($b) {
   }
   $busy = [bool](Get-JarvisTask 'setup-pid.txt'); $pct, $step = (Read-Small (Join-Path $JDir 'setup.txt')) -split '\|', 2; $n = 0; [void][int]::TryParse([string]$pct, [ref]$n)
   @{ ready=((Test-Path (Join-Path $JDir 'ready.txt')) -and -not $busy); busy=$busy; percent=$n; step=[string]$step; failed=$(if ($pct -eq 'failed') { [string]$step } else { '' })
-     on=[bool](Get-JarvisTask 'pid.txt'); state=(Read-Small (Join-Path $JDir 'state.txt')); listen=(Test-Path $JWake); quiet=(Test-Path $JQuiet) }
+     on=[bool](Get-JarvisTask 'pid.txt'); state=(Read-Small (Join-Path $JDir 'state.txt')); listen=(Test-Path $JWake); quiet=(Test-Path $JQuiet); look=(Test-Path $JLook) }
 }
 function Run-Restart {
   if (-not $script:RestartFor) { return }
@@ -428,6 +484,70 @@ function Run-Restart {
   if (-not $Test) { $a.WindowStyle = 'Hidden' }
   $script:RestartFor = $null
   Start-Process @a
+}
+function Get-Browser {
+  try {
+    $id = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice').ProgId
+    $c = (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\$id\shell\open\command").'(default)'; if ($c -match '^"([^"]+\.exe)"' -or $c -match '^(\S+\.exe)') { if (Test-Path $Matches[1]) { return $Matches[1] } }
+  } catch {}
+}
+function Open-Site([string]$url, [string]$how) {
+  # One of a fixed list of sites. With a side to go to, it gets its own window, which is moved once it appears.
+  $u = $null; if (-not [Uri]::TryCreate($url, [UriKind]::Absolute, [ref]$u) -or $u.Scheme -ne 'https' -or $url -match '[\s"''<>|&^%]') { throw 'That link does not look right.' }
+  if ($how -and ('left','right','top','bottom','center','maximize' -notcontains $how)) { throw 'That is not a place on the screen.' }
+  if ($Test) { Log "TEST site $($u.AbsoluteUri) $how"; return @{ ok=$true } }
+  $x = Get-Browser; $n = $(if ($x) { [IO.Path]::GetFileNameWithoutExtension($x).ToLower() } else { '' })
+  if (-not $how -or 'chrome','msedge','brave','vivaldi','opera','firefox' -notcontains $n) { Start-Process $u.AbsoluteUri; return @{ ok=$true; placed=(-not $how) } }
+  $script:SiteWin += @(@{ exe=$x; name=$n; how=$how; url=$u.AbsoluteUri; old=$null; until=$null }); @{ ok=$true; placed=$true }
+}
+$script:SiteWin = @(); $script:SiteNext = Get-Date
+function Watch-Site {
+  # One at a time, so each new window goes to the side it was meant for.
+  if (-not $script:SiteWin.Count -or (Get-Date) -lt $script:SiteNext) { return }
+  $script:SiteNext = (Get-Date).AddMilliseconds(300); $j = $script:SiteWin[0]; $all = @([PCR.Wnd]::All())
+  if ($null -eq $j.old) {
+    $j.old = @{}; foreach ($w in $all) { $j.old["$($w.H)"] = 1 }; $j.until = (Get-Date).AddSeconds(12)
+    try { Start-Process $j.exe "$(if ($j.name -eq 'firefox') { '-new-window' } else { '--new-window' }) $($j.url)" } catch { Log "site: $_"; $j.until = Get-Date }
+    return
+  }
+  $done = (Get-Date) -gt $j.until
+  foreach ($w in $all) {
+    if ($done -or $j.old["$($w.H)"]) { continue }
+    $q = Get-Process -Id $w.Pid -ErrorAction SilentlyContinue; if (-not $q -or $q.ProcessName -ne $j.name) { continue }
+    Start-Sleep -Milliseconds 150; [PCR.Wnd]::Arrange($w.H, $j.how); $done = $true
+  }
+  if ($done) { $script:SiteWin = @($script:SiteWin | Select-Object -Skip 1) }
+}
+function Use-Sound($b) {
+  # One app's volume, or which speakers or headset to use.
+  if ($Test) {
+    if (-not $script:TestSnd) { $script:TestSnd = @{ apps=@(@{ name='Discord'; level=80; muted=$false }, @{ name='Rainbow Six Siege'; level=100; muted=$false }); dev='a' } }
+    $t = $script:TestSnd; if ($b.do -eq 'app') { foreach ($x in $t.apps) { if ($x.name -eq [string]$b.name) { if ($null -ne $b.mute) { $x.muted = [bool]$b.mute } else { $x.level = [int]$b.level } } }; return @{ ok=$true } }
+    if ($b.do -eq 'device') { $t.dev = [string]$b.id; return @{ ok=$true } }
+    return @{ apps=$t.apps; devices=@(@{ id='a'; name='Speakers (Realtek Audio)'; on=($t.dev -eq 'a') }, @{ id='b'; name='Headset Earphone (HyperX Cloud)'; on=($t.dev -eq 'b') }) }
+  }
+  if (-not $script:HasSnd) { throw 'That PC can''t do that.' }
+  if ($b.do -eq 'app') {
+    $lv = -1; $mu = -1; if ($null -ne $b.mute) { $mu = [int][bool]$b.mute } else { $lv = [int](Clamp ([double]$b.level) 100); if ($lv -lt 0) { $lv = 0 } }
+    if ([PCR.Snd]::App([string]$b.name, $lv, $mu) -eq 0) { throw 'That app is not making any sound right now.' }; return @{ ok=$true }
+  }
+  if ($b.do -eq 'device') {
+    $id = [string]$b.id; if (-not (@([PCR.Snd]::Devices()) | Where-Object { $_[0] -ceq $id })) { throw 'Those speakers are not connected any more.' }
+    if (-not [PCR.Snd]::Use($id)) { throw 'Windows would not switch to those.' }; Log 'switched speakers'; return @{ ok=$true }
+  }
+  @{ apps=@([PCR.Snd]::Apps() | Select-Object -First 40 | ForEach-Object { @{ name=$_.name; level=$_.level; muted=$_.muted } }); devices=@([PCR.Snd]::Devices() | ForEach-Object { @{ id=$_[0]; name=$_[1]; on=[bool]$_[2] } }) }
+}
+$Clips = @{ gamebar=@(0x5B,0x12,0x47); nvidia=@(0x12,0x79); amd=@(0x11,0x10,0x53); medal=@(,0x77); discord=@(0x12,0x43) }  # Win+Alt+G, Alt+F10, Ctrl+Shift+S, F8, Alt+C
+function Save-Clip([string]$how) {
+  if (-not $Clips.ContainsKey($how)) {
+    $n = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName })
+    $how = if ($n -contains 'Medal') { 'medal' } elseif ($n -contains 'NVIDIA Overlay' -or $n -contains 'NVIDIA Share') { 'nvidia' } elseif ($n -contains 'RadeonSoftware') { 'amd' } else { 'gamebar' }
+  }
+  if ($Test) { Log "TEST clip $how" } else {
+    foreach ($k in $Clips[$how]) { [PCR.Native]::keybd_event($k, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 25 }; Start-Sleep -Milliseconds 40
+    $r = @($Clips[$how]); [Array]::Reverse($r); foreach ($k in $r) { [PCR.Native]::keybd_event($k, 0, 2, [UIntPtr]::Zero) }
+  }
+  $how
 }
 function Get-Vol {
   if ($Test) { return $script:TestVol }
@@ -939,6 +1059,7 @@ function Handle($client) {
     }; return
   }
   if ($method -eq 'POST' -and $path -eq '/api/action') {
+    if ([string]$body.action -match '\Aclip:([a-z]{2,10})\z') { $h = Save-Clip $Matches[1]; Send-Json $s 200 @{ ok=$true; how=$h }; return }
     if (Do-Action ([string]$body.action)) { Send-Json $s 200 @{ ok=$true } } else { Send-Json $s 400 @{ error='Unknown action' } }
     return
   }
@@ -970,6 +1091,14 @@ function Handle($client) {
   if ($method -eq 'POST' -and $path -eq '/api/update') {
     try { $did = Get-Update; Send-Json $s 200 @{ say=$(if ($did) { 'Updating. This takes about 20 seconds.' } else { 'Already up to date.' }) } }
     catch { Log "update failed: $_"; Send-Json $s 400 @{ error="Update failed: $($_.Exception.Message)" } }
+    return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/site') {
+    try { Send-Json $s 200 (Open-Site ([string]$body.url) ([string]$body.how)) } catch { Log "site: $_"; Send-Json $s 400 @{ error='That PC could not open that site.' } }
+    return
+  }
+  if ($method -eq 'POST' -and $path -eq '/api/sound') {
+    try { Send-Json $s 200 (Use-Sound $body) } catch { $m = [string]$_.Exception.Message; Log "sound: $m"; Send-Json $s 400 @{ error=$(if ($m -match '^(That|Those|Windows)') { $m } else { 'That PC could not change the sound.' }) } }
     return
   }
   if ($method -eq 'POST' -and $path -eq '/api/jarvis') {
@@ -1055,7 +1184,7 @@ while ($true) {
       } elseif (((Get-Date) - $w.T).TotalSeconds -gt 10) { $waiting.Remove($w); $w.C.Close() }
     }
     if (-not $Test) { [PCR.In]::LetGo() }
-    Run-Tray; Run-Restart; Run-Night; Run-Pending; Watch-Downloads; Watch-Games; Watch-Jarvis
+    Run-Tray; Run-Restart; Run-Night; Run-Pending; Watch-Downloads; Watch-Games; Watch-Jarvis; Watch-Site
   } catch { Log "loop error: $_" }
   Start-Sleep -Milliseconds $(if (((Get-Date) - $script:LastInput).TotalSeconds -lt 3) { 5 } else { 60 })
 }

@@ -135,6 +135,17 @@ Set him up from your phone under **More > Jarvis**. He downloads about 1.3 GB, u
 
 Everything he hears is worked out on the PC. Only the words go to your own server, which treats them like something you typed. His parts have fixed versions and are checked before they're used.
 
+Things to try:
+
+- "Open Claude on the left and Gemini on the right"
+- "Remind me in 20 minutes to check my print", "set a 10 minute timer"
+- "Good morning" for the weather, your calendar, reminders and downloads
+- "Turn Discord down", "mute Siege", "switch to my headset"
+- "Clip that" presses the save keys of your clip recorder. Pick which one under **More > Jarvis**
+- "What does this error mean?" sends one picture of your screen to Groq. It's off until you tick **Let Jarvis look at my screen** at the PC
+
+After an answer he keeps listening for about 5 seconds, so you can carry on without his name. He also speaks up when a download or 3D print finishes, or someone joins your Minecraft server. Both can be turned off under **More > Jarvis**.
+
 ## Memory
 
 Say "remember that my maths test is on Friday", then ask "when is my maths test?" Things you asked are also kept in a log for 60 days, so "what did I open yesterday?" works. You can see, delete or turn it all off under **More > Memory**. It's kept on the server, leaves out passwords, PINs, card numbers and typed text, and only your main phone and Jarvis can use it. When a request goes to the AI, remembered things that match it are sent too.

@@ -1,30 +1,31 @@
 {
- "version": 16,
+ "version": 17,
  "notes": [
-  "Jarvis hears his name much better, including quiet mics and softer accents. You can also teach him your voice",
-  "He does several things at once, like \"open Siege, close Chrome and turn it up\"",
-  "He has a new entrance at the top centre of your screen",
-  "Ask for the time or date"
+  "Jarvis: reminders and timers, a morning briefing, and he keeps listening after he answers",
+  "He speaks up when a download or print finishes, or someone joins your Minecraft server",
+  "Turn one app up or down, switch to your headset, and \"clip that\"",
+  "Ask \"what does this error mean?\" once you allow it at the PC",
+  "Understands more: \"open Claude on the left and Google Gemini on the right\", websites and misheard names"
  ],
  "main": {
-  "helper.ps1": "f7aff0fb7dad7406405668c68c47874bace3a5ef4859ebf077b2a363aedc3a5f",
-  "page.html": "53b4cbe5c4833b86d8c58a553c356717ffd7055d0f44a5a1886c729f05a039c1",
+  "helper.ps1": "5d337da43c03cb47567ab34e44f8d0c9c07e7633d3599021f258c1f220ff4542",
+  "page.html": "3c4d545d6d9918d85f2719d51492e54cbfef9409cfc137733f477d98b966092b",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
   "addapps.ps1": "d6d91cd94aa2bb9256e0ffa1b14519060c1f9eaff6682bdd268f6301f237f752",
   "games.ps1": "61d87b139208c30e5a9e95efb8aa35a481f5567d5415657a55d6da734b386913",
   "pair.ps1": "25413361a1001a32329f6327479c892bfba25b0582a0febb13f7d7a1056159a1",
   "pair-template.html": "7edcb06b94adc53ae34e459d44dd12a54bb155969880e65e3a2b66167ee0bea4",
   "pin.ps1": "23c6f15874737ece7b8ae9dee3c45062ff6197764e2f2bb472b30a549150951c",
-  "version.txt": "e6c21e8d260fe71882debdb339d2402a2ca7648529bc2303f48649bce0380017"
+  "version.txt": "54183f4323f377b737433a1e98229ead0fdc686f93bab057ecb612daa94002b5"
  },
  "server": {
-  "server.py": "a222a6606fb17625a07bb7b51d112b8a80233c492c3844cd0ad7dc724c8604be",
-  "page.html": "53b4cbe5c4833b86d8c58a553c356717ffd7055d0f44a5a1886c729f05a039c1",
+  "server.py": "01772d18b59bcdb600b2dff8e5e48c990b5261ec3f9c242b174537692184b9bc",
+  "page.html": "3c4d545d6d9918d85f2719d51492e54cbfef9409cfc137733f477d98b966092b",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
-  "version.txt": "e6c21e8d260fe71882debdb339d2402a2ca7648529bc2303f48649bce0380017"
+  "version.txt": "54183f4323f377b737433a1e98229ead0fdc686f93bab057ecb612daa94002b5"
  },
  "extra": {
-  "jarvis.py": "9951a08fedd824402889ba104fc742dd1f7fbf07ba47f8fd0e506701bf1ebd66",
+  "jarvis.py": "3f5e38cbec3cb44e0c185152f91b7109054a24da36a874cf9f7e37b76d065e30",
   "jarvis-setup.ps1": "ee2474a82914a4fbe6fb9ceeca47329ec0c0c96812924e62efc0262a5161d63d",
   "jarvis-requirements.txt": "9f6389a34b62267dbee0f57da91bda55f8e102e3d1aca5c098655960eee51013"
  }

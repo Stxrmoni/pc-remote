@@ -1,7 +1,7 @@
 """Jarvis for PC Remote. Waits for the word "Jarvis" or a shortcut key, works out what you said on this PC, passes the words
 to your own PC Remote server, and speaks the answer. Sound never leaves this PC. The microphone is closed unless you turned on
 "Listen for Jarvis" or just pressed the shortcut."""
-import ctypes, difflib, json, math, os, queue, re, sys, threading, time, urllib.error, urllib.request
+import ctypes, difflib, json, math, os, queue, re, sys, threading, time, urllib.error, urllib.parse, urllib.request
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.join(DIR, 'jarvis'); MODELS = os.path.join(HOME, 'models')
@@ -14,7 +14,7 @@ RATE, STEP = 16000, 1600  # a tenth of a second at a time
 WAKE = os.path.join(DIR, 'jarvis-wake.txt'); QUIET = os.path.join(DIR, 'jarvis-quiet.txt'); STATE = os.path.join(HOME, 'state.txt')
 KWS, ASR = os.path.join(MODELS, 'kws'), os.path.join(MODELS, 'asr')
 WORDS = ''.join(f'\u2581JA {x} :1.5 #0.25 @JARVIS\n' for x in ('R VI S', 'R VE S', 'R V IS', 'VI S', 'R VI CE'))  # ways the word can sound
-PIDFILE = os.path.join(HOME, 'pid.txt'); VOICEFILE = os.path.join(HOME, 'my-voice.json'); TEACH = os.path.join(DIR, 'jarvis-teach.txt')
+PIDFILE = os.path.join(HOME, 'pid.txt'); VOICEFILE = os.path.join(HOME, 'my-voice.json'); TEACH = os.path.join(DIR, 'jarvis-teach.txt'); LOOK = os.path.join(DIR, 'jarvis-look.txt')
 WIN = os.name == 'nt'
 
 def log(t):
@@ -34,6 +34,14 @@ class Server:
     def __init__(self): self.load()
     def load(self):
         c = json.load(open(os.path.join(DIR, 'jarvis.json'), encoding='utf-8-sig')); old = getattr(self, 'url', None); self.url, self.key = c['url'], c['key']; return self.url != old
+    def look(self, words, png):
+        r = urllib.request.Request(f'{self.url}/api/look', png, {'X-Key': self.key, 'Content-Type': 'image/png', 'X-Ask': urllib.parse.quote(words[:300])})
+        try:
+            with urllib.request.urlopen(r, timeout=60) as x: return json.load(x)
+        except urllib.error.HTTPError as e:
+            try: return json.load(e)
+            except ValueError: return {'say': 'The server could not look at that.'}
+        except (OSError, ValueError): return {'say': 'I can\'t reach the server PC right now.'}
     def post(self, path, body, device='', timeout=90):
         # A yes must go to the PC the question was about, never to a different one.
         r = urllib.request.Request(f'{self.url}/api/{path}', json.dumps(body).encode(), {'X-Key': self.key, 'Content-Type': 'application/json', **({'X-Device': device} if device else {})})
@@ -411,10 +419,39 @@ class NoOrb:
     def hide(self): pass
     level = 0.0
 
+# ---- One picture of the screen you are using, only when you ask him to look
+SEE = r"\b(?:look at (?:my|the|this) ?(?:screen|page|error|window|picture)?|(?:what(?:'s| is| does)|read|explain|help me with|translate|summari[sz]e) (?:me )?(?:(?:all )?(?:of )?(?:this|that|the|my) )?(?:(?:on|is on|at) )?(?:(?:my|the|this) )?(?:screen|error|pop ?-?up|message|warning|page|window)|on (?:my|the) screen|what am i looking at|what is this|what's this|what does this (?:say|mean))\b"
+def screen_png(most=1600):
+    """Taken with Windows' own drawing tools and packed as a PNG here."""
+    from ctypes import wintypes as w
+    import struct, zlib
+    u, g = ctypes.WinDLL('user32'), ctypes.WinDLL('gdi32'); H, I = ctypes.c_void_p, ctypes.c_int
+    for f, res, args in ((u.GetForegroundWindow, H, []), (u.MonitorFromWindow, H, [H, w.DWORD]), (u.GetMonitorInfoW, I, [H, H]), (u.GetDC, H, [H]), (u.ReleaseDC, I, [H, H]), (g.CreateCompatibleDC, H, [H]), (g.CreateDIBSection, H, [H, H, w.UINT, H, H, w.DWORD]), (g.SelectObject, H, [H, H]), (g.SetStretchBltMode, I, [H, I]), (g.StretchBlt, I, [H, I, I, I, I, H, I, I, I, I, w.DWORD]), (g.DeleteObject, I, [H]), (g.DeleteDC, I, [H]), (g.GdiFlush, I, [])): f.restype, f.argtypes = res, args
+    info = (ctypes.c_long * 10)(); info[0] = 40
+    if not u.GetMonitorInfoW(u.MonitorFromWindow(u.GetForegroundWindow(), 1), ctypes.byref(info)): raise OSError('no screen')
+    l, t, r, b = info[1:5]; sw, sh = r - l, b - t; k = min(1.0, most / max(sw, sh)); W, Hh = int(sw * k), int(sh * k)
+    src = u.GetDC(None); dc = g.CreateCompatibleDC(src); hd = (ctypes.c_byte * 40)(); np.frombuffer(hd, 'int32')[:4] = [40, W, -Hh, 1 | 32 << 16]; bits = ctypes.c_void_p(); bm = g.CreateDIBSection(dc, ctypes.byref(hd), 0, ctypes.byref(bits), None, 0); old = g.SelectObject(dc, bm)
+    try:
+        g.SetStretchBltMode(dc, 4)
+        if not g.StretchBlt(dc, 0, 0, W, Hh, src, l, t, sw, sh, 0x00CC0020): raise OSError('could not copy the screen')
+        g.GdiFlush(); a = np.frombuffer((ctypes.c_ubyte * (W * Hh * 4)).from_address(bits.value), 'uint8').reshape(Hh, W, 4)[..., 2::-1].copy()
+    finally: g.SelectObject(dc, old); g.DeleteObject(bm); g.DeleteDC(dc); u.ReleaseDC(None, src)
+    return png(a)
+def png(a):
+    """Fewer colours keep it small enough to send, and words stay easy to read."""
+    import struct, zlib
+    h, w = a.shape[:2]
+    for step in (8, 16, 32):
+        q = (a // step * step).astype('int16'); d = q.copy(); d[1:] -= q[:-1]; raw = np.concatenate([np.full((h, 1), 2, 'uint8'), (d & 255).astype('uint8').reshape(h, w * 3)], 1).tobytes(); z = zlib.compress(raw, 6)
+        if len(z) < 2_800_000: break
+    c = lambda n, x: struct.pack('>I', len(x)) + n + x + struct.pack('>I', zlib.crc32(n + x)); return b'\x89PNG\r\n\x1a\n' + c(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + c(b'IDAT', z) + c(b'IEND', b'')
+
 # ---- Putting it together
+MORE = r"^\W*(?:(?:and|also|then|now|actually|no|ok|okay|yes|yeah|please|can you|could you|jarvis|hey)\W+)*(?:open|close|quit|play|watch|pause|resume|skip|next|stop|turn|set|volume|mute|unmute|lock|sleep|shut|restart|remind|remember|forget|cancel|what|what's|whats|who|who's|when|where|how|is|are|do|does|did|can|could|will|tell|show|find|put|switch|use|make|type|google|search|look|read|clip|save|join|start|launch|good morning|minimi[sz]e|maximi[sz]e|timer|add|move|try|again|undo|louder|quieter)\b"
 class Jarvis:
     def __init__(self, orb):
         self.orb, self.pressed, self.quit, self.busy = orb, threading.Event(), threading.Event(), False
+        self.news, self.follow = [], True
         self.server, self.ears, self.voice = Server(), Ears(), Voice(); self.mic, self.speaker = Mic(), Speaker(self.voice.rate)
     def level(self, v): self.orb.level = max(self.orb.level, v)
     def talk(self, text):
@@ -460,7 +497,32 @@ class Jarvis:
             self.talk('Yes, sir?'); text = tidy(self.answer())
             if not text: return
         if re.fullmatch(r'\W*(never ?mind|cancel|stop|nothing|forget it|go away|no thanks?)\W*', text, re.I): return
-        self.orb.show('think', text); r = self.server.post('ask', {'text': text}); self.reply(r)
+        self.do(text)
+    def do(self, text):
+        if re.search(SEE, text, re.I) and not re.search(r'\bopen\b(?!.*\berror)|\bprint', text, re.I):
+            if not os.path.exists(LOOK): return self.talk('Looking at your screen is turned off. Right-click my icon near the clock and tick "Let Jarvis look at my screen". Each time you ask, one picture goes to Groq.')
+            self.orb.show('think', 'Looking at your screen')
+            try: pic = screen_png()
+            except Exception as e: log(f'screen: {type(e).__name__}: {e}'); return self.talk('I could not get a picture of your screen.')
+            return self.reply(self.server.look(text, pic))
+        self.orb.show('think', text); self.reply(self.server.post('ask', {'text': text}))
+    def more(self):
+        """After an answer he listens a little longer, so you can carry on without his name. Anything that isn't clearly for him is ignored."""
+        for _ in range(8):
+            if not self.follow or self.quit.is_set() or self.speaker.stop.is_set(): return
+            self.mic.open(); time.sleep(0.25); self.mic.flush(); text = tidy(self.hear(first=5.0), True)
+            if not text or re.match(r"^\W*(?:no|nope|nah|nothing|thanks|thank you|that's (?:all|it)|all good|cheers|never ?mind|bye|good ?night$)\b", text, re.I) or not re.search(MORE, text, re.I): return
+            self.do(text)
+    def tell(self):
+        """Something to say without being asked, such as a reminder."""
+        while self.news and not self.pressed.is_set():
+            x = self.news.pop(0); self.mic.close(); self.orb.show('talk', x[:92]); self.speaker.chime(); time.sleep(0.45); self.talk(x)
+    def fetch(self):
+        """Ask the server for news every few seconds."""
+        wait = 4
+        while not self.quit.wait(wait):
+            r = self.server.post('news', {}, timeout=10); wait = 4 if 'news' in r else 20
+            if isinstance(r.get('news'), list): self.news += [str(x)[:240] for x in r['news']]; self.follow = r.get('follow') is not False
     def reply(self, r, depth=0):
         say = str(r.get('say') or r.get('error') or 'Done.')
         if r.get('choices') and depth < 2:
@@ -481,9 +543,10 @@ class Jarvis:
         while not self.quit.is_set():
             try:
                 on = os.path.exists(WAKE)
-                if os.path.exists(TEACH): self.busy = True; self.teach()
+                if self.news: self.busy = True; self.tell()
+                elif os.path.exists(TEACH): self.busy = True; self.teach()
                 elif self.pressed.is_set():
-                    self.pressed.clear(); self.busy = True; self.orb.show('listen'); self.mic.open(); self.mic.flush(); self.speaker.chime(); time.sleep(0.2); self.mic.flush(); self.turn()
+                    self.pressed.clear(); self.busy = True; self.orb.show('listen'); self.mic.open(); self.mic.flush(); self.speaker.chime(); time.sleep(0.2); self.mic.flush(); self.turn(); self.more()
                 elif on:
                     if self.mic.s and time.time() - self.mic.since > 600: self.mic.close()  # every 10 minutes, follow any change of microphone
                     self.mic.open(); a = self.mic.read()
@@ -494,7 +557,7 @@ class Jarvis:
                     last = 0.0; ring = (ring + [a])[-20:]
                     hit = self.ears.woke(a)
                     if not (self.ears.began(a) or hit) or not self.ears.named(np.concatenate(ring), hit or self.ears.early): continue
-                    self.busy = True; self.orb.show('listen'); self.speaker.chime(); self.turn(np.concatenate(ring))
+                    self.busy = True; self.orb.show('listen'); self.speaker.chime(); self.turn(np.concatenate(ring)); self.more()
                 else:
                     if self.mic.s: self.mic.close()
                     ring = []; self.pressed.wait(0.4); wait = 1.0; continue
@@ -554,6 +617,7 @@ def main():
         except Exception as e: log(f'could not start: {type(e).__name__}: {e}'); state('problem: could not start'); os._exit(1)
         state('ready')
         if WIN: threading.Thread(target=hotkey, args=(j,), daemon=True).start()
+        threading.Thread(target=j.fetch, daemon=True).start()
         try: j.run()
         except BaseException as e: log(f'stopped: {type(e).__name__}: {e}'); state('problem: stopped'); os._exit(1)
     if isinstance(orb, NoOrb): work()
