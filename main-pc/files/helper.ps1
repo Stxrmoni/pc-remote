@@ -77,7 +77,7 @@ namespace PCR {
 }
 '@
 $SndCode = @'
-using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices;
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; using System.Threading;
 namespace PCR {
   // Each app's own volume, and which speakers Windows uses.
   [Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown), ComImport] interface ISCol { [PreserveSig] int Count(out uint n); [PreserveSig] int Item(uint i, out ISDev d); }
@@ -96,15 +96,68 @@ namespace PCR {
   [Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown), ComImport] interface ISVol { [PreserveSig] int Set(float v, ref Guid g); [PreserveSig] int Get(out float v); [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool m, ref Guid g); [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool m); }
   [Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown), ComImport] interface ISPol { [PreserveSig] int a(); [PreserveSig] int b(); [PreserveSig] int c(); [PreserveSig] int d(); [PreserveSig] int e(); [PreserveSig] int f(); [PreserveSig] int g(); [PreserveSig] int h(); [PreserveSig] int i(); [PreserveSig] int j(); [PreserveSig] int Default([MarshalAs(UnmanagedType.LPWStr)] string id, int role); }
   [ComImport, Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")] class SPolObj { }
+  [Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown), ComImport] interface ISMeter { [PreserveSig] int Peak(out float f); }
+  // Auto quiet: turns music and videos down while someone talks on Discord, then back up. Only ever touches the volume of the
+  // apps in Tunes, and what it was before is kept in a file, so a crash or a restart can't leave them turned down.
+  public static class Quiet {
+    class One { public ISVol v; public ISMeter m; public string name; public bool talk; public float was = -1, put = -1; public DateTime loud; }
+    static readonly string[] Tunes = { "spotify", "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "zen", "arc", "applemusic", "itunes", "youtube music", "vlc", "stremio", "stremio-shell-ng", "deezer", "tidal", "foobar2000", "wmplayer", "microsoft.media.player", "amazon music", "cider" };
+    static readonly object L = new object(); static bool on, up; static string file = "", talker = ""; static Dictionary<string, float> owed = new Dictionary<string, float>(); static List<One> all = new List<One>();
+    public const float Low = 0.3f;
+    public static void Set(bool v, string f, string who) { lock (L) { on = v; file = f; talker = who.ToLower(); if (up) return; up = true; Mend(); Thread t = new Thread(Loop); t.IsBackground = true; t.Start(); } }
+    public static bool On { get { return on; } }
+    // What an app is really set to while it is turned down for a moment.
+    public static int Real(string name) { lock (L) { foreach (One o in all) if (o.was >= 0 && string.Equals(o.name, name, StringComparison.OrdinalIgnoreCase)) return (int)Math.Round(o.was * 100); } return -1; }
+    public static bool Down { get { lock (L) { foreach (One o in all) if (o.was >= 0) return true; } return false; } }
+    static void Mend() { try { foreach (string l in System.IO.File.ReadAllLines(file)) { string[] p = l.Split('|'); float f; if (p.Length == 2 && float.TryParse(p[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out f) && f > 0 && f <= 1) owed[p[0]] = f; } } catch { } }
+    static void Note() { try { List<string> l = new List<string>(); foreach (KeyValuePair<string, float> k in owed) l.Add(k.Key + "|" + k.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)); foreach (One o in all) if (o.was >= 0 && !owed.ContainsKey(o.name)) l.Add(o.name + "|" + o.was.ToString(System.Globalization.CultureInfo.InvariantCulture)); if (l.Count == 0) System.IO.File.Delete(file); else System.IO.File.WriteAllLines(file, l.ToArray()); } catch { } }
+    static void Find() {
+      List<One> now = new List<One>();
+      Snd.Each(delegate(uint pid, ISVol v) {
+        string pn; try { using (Process p = Process.GetProcessById((int)pid)) pn = p.ProcessName.ToLower(); } catch { return; }
+        bool talk = Array.IndexOf(talker.Split(','), pn) >= 0; if (!talk && Array.IndexOf(Tunes, pn) < 0) return; string n = Snd.NameOf(pid); if (n == "") return;
+        One o = new One(); o.v = v; o.m = v as ISMeter; o.name = n; o.talk = talk; if (o.m == null) return; float f; v.Get(out f);
+        foreach (One x in all) if (x.was >= 0 && !x.talk && x.name == n && Math.Abs(f - x.put) < 0.02f) { o.was = x.was; o.put = x.put; o.loud = x.loud; break; }
+        float back; if (!talk && o.was < 0 && owed.TryGetValue(n, out back)) { if (Math.Abs(f - back * Low) < 0.03f) { Guid none = Guid.Empty; v.Set(back, ref none); } owed.Remove(n); }
+        now.Add(o);
+      });
+      all = now;
+    }
+    static void Fade(bool down) {
+      Guid none = Guid.Empty; List<One> l = new List<One>();
+      foreach (One o in all) { if (o.talk) continue; float f; if (o.v.Get(out f) != 0) continue;
+        if (o.was >= 0 && Math.Abs(f - o.put) > 0.02f) { o.was = o.put = -1; if (!down) continue; }   // changed by hand, so leave it how it is
+        if (down) { bool m; o.v.GetMute(out m); if (o.was >= 0 || m || f < 0.02f || (DateTime.UtcNow - o.loud).TotalSeconds > 4) continue; o.was = f; o.put = f; l.Add(o); } else if (o.was >= 0) l.Add(o); }
+      if (l.Count == 0) return; if (down) Note(); int n = down ? 4 : 12; float[] a = new float[l.Count]; for (int i = 0; i < a.Length; i++) a[i] = l[i].put;
+      for (int k = 1; k <= n; k++) { for (int i = 0; i < a.Length; i++) { One o = l[i]; if (o.was < 0) continue; float f; if (o.v.Get(out f) == 0 && Math.Abs(f - o.put) > 0.02f) { o.was = o.put = -1; continue; } float to = down ? o.was * Low : o.was; o.put = a[i] + (to - a[i]) * k / n; o.v.Set(o.put, ref none); } Thread.Sleep(35); }
+      if (!down) { foreach (One o in l) o.was = o.put = -1; Note(); }
+    }
+    static void Loop() {
+      DateTime look = DateTime.MinValue, heard = DateTime.MinValue; int hot = 0; bool low = false;
+      while (true) {
+        int wait = 1000;
+        try { lock (L) {
+          if (on || low || owed.Count > 0) {
+            if ((DateTime.UtcNow - look).TotalSeconds > 2) { look = DateTime.UtcNow; Find(); }
+            bool t = false, m = false; float top = 0; foreach (One o in all) { float f; if (o.m.Peak(out f) != 0) continue; if (o.talk) { t = true; top = Math.Max(top, f); } else { m = true; if (f > 0.0005f) o.loud = DateTime.UtcNow; } }
+            hot = top > 0.012f ? hot + 1 : Math.Max(0, hot - 1); if (hot > 4) hot = 4; if (hot >= 3) heard = DateTime.UtcNow;   // a short ping is not someone talking
+            bool want = on && t && (DateTime.UtcNow - heard).TotalSeconds < 1.4; if (want) { Fade(true); low = true; } else if (low) { Fade(false); low = false; }
+            if (t && m || low) wait = 70;
+          }
+        } } catch { }
+        Thread.Sleep(wait);
+      }
+    }
+  }
   public class SndApp { public string name; public int level; public bool muted; public List<uint> ids = new List<uint>(); }
   public static class Snd {
     [DllImport("ole32.dll")] static extern int PropVariantClear(ref SVal v);
     static ISEnum E() { return (ISEnum)(object)new SEnumObj(); }
-    static string NameOf(uint pid) {
+    public static string NameOf(uint pid) {
       if (pid == 0) return "";
       try { using (Process p = Process.GetProcessById((int)pid)) { string n = ""; try { n = p.MainModule.FileVersionInfo.FileDescription; } catch { } if (string.IsNullOrWhiteSpace(n)) n = p.ProcessName; return n.Trim(); } } catch { return ""; }
     }
-    static void Each(Action<uint, ISVol> f) {
+    internal static void Each(Action<uint, ISVol> f) {
       ISCol c; if (E().All(0, 1, out c) != 0) return; uint n; c.Count(out n);
       for (uint d = 0; d < n; d++) {
         ISDev dev; if (c.Item(d, out dev) != 0) continue; Guid g = typeof(ISMan).GUID; object o; if (dev.Activate(ref g, 23, IntPtr.Zero, out o) != 0) continue;
@@ -115,7 +168,7 @@ namespace PCR {
     public static List<SndApp> Apps() {
       Dictionary<string, SndApp> all = new Dictionary<string, SndApp>(StringComparer.OrdinalIgnoreCase);
       Each(delegate(uint pid, ISVol v) { string n = NameOf(pid); if (n == "") return; float f; bool m; v.Get(out f); v.GetMute(out m); SndApp a; if (!all.TryGetValue(n, out a)) { a = new SndApp(); a.name = n; all[n] = a; a.muted = m; } a.level = Math.Max(a.level, (int)Math.Round(f * 100)); a.ids.Add(pid); });
-      return new List<SndApp>(all.Values);
+      foreach (SndApp x in all.Values) { int q = Quiet.Real(x.name); if (q >= 0) x.level = q; } return new List<SndApp>(all.Values);
     }
     public static int App(string name, int level, int mute) {
       int k = 0; Guid none = Guid.Empty; Each(delegate(uint pid, ISVol v) { if (!string.Equals(NameOf(pid), name, StringComparison.OrdinalIgnoreCase)) return; if (level >= 0) { v.Set(Math.Min(100, level) / 100f, ref none); v.SetMute(false, ref none); } if (mute >= 0) v.SetMute(mute == 1, ref none); k++; }); return k;
@@ -334,6 +387,7 @@ function Start-Tray {
       $script:Tray.Text = $(if ($script:Paused) { 'PC Remote is paused' } else { 'PC Remote is on' })
     })
     $c = $m.Items.Add('Cancel shutdown'); $c.add_Click({ $script:Pending = $null; $script:Night = $null; $script:NightMsg = '' })
+    $x = $m.Items.Add('Connect Discord'); $x.add_Click({ Show-DiscordSetup })
     $script:JItem = $m.Items.Add('Listen for "Jarvis"'); $script:JItem.add_Click({ Set-Mark $JWake (-not (Test-Path $JWake)) })
     $script:JLoud = $m.Items.Add('Jarvis talks out loud'); $script:JLoud.add_Click({ Set-Mark $JQuiet (-not (Test-Path $JQuiet)) })
     $script:JSee = $m.Items.Add('Let Jarvis look at my screen'); $script:JSee.add_Click({ Set-Mark $JLook (-not (Test-Path $JLook)) })
@@ -663,15 +717,18 @@ function Watch-Site {
   }
   if ($done) { $script:SiteWin = @($script:SiteWin | Select-Object -Skip 1) }
 }
+$QuietOn = Join-Path $Dir 'auto-quiet.txt'
+function Start-Quiet { if ($script:HasSnd) { [PCR.Quiet]::Set((Test-Path $QuietOn), (Join-Path $Dir 'quiet-levels.txt'), $(if ($env:PCREMOTE_TALKER) { $env:PCREMOTE_TALKER } else { 'discord,discordptb,discordcanary' })) } }
 function Use-Sound($b) {
   # One app's volume, or which speakers or headset to use.
   if ($Test) {
     if (-not $script:TestSnd) { $script:TestSnd = @{ apps=@(@{ name='Discord'; level=80; muted=$false }, @{ name='Rainbow Six Siege'; level=100; muted=$false }); dev='a' } }
-    $t = $script:TestSnd; if ($b.do -eq 'app') { foreach ($x in $t.apps) { if ($x.name -eq [string]$b.name) { if ($null -ne $b.mute) { $x.muted = [bool]$b.mute } else { $x.level = [int]$b.level } } }; return @{ ok=$true } }
+    $t = $script:TestSnd; if ($b.do -eq 'quiet') { $t.quiet = [bool]$b.on; return @{ ok=$true } }; if ($b.do -eq 'app') { foreach ($x in $t.apps) { if ($x.name -eq [string]$b.name) { if ($null -ne $b.mute) { $x.muted = [bool]$b.mute } else { $x.level = [int]$b.level } } }; return @{ ok=$true } }
     if ($b.do -eq 'device') { $t.dev = [string]$b.id; return @{ ok=$true } }
-    return @{ apps=$t.apps; devices=@(@{ id='a'; name='Speakers (Realtek Audio)'; on=($t.dev -eq 'a') }, @{ id='b'; name='Headset Earphone (HyperX Cloud)'; on=($t.dev -eq 'b') }) }
+    return @{ quiet=[bool]$t.quiet; apps=$t.apps; devices=@(@{ id='a'; name='Speakers (Realtek Audio)'; on=($t.dev -eq 'a') }, @{ id='b'; name='Headset Earphone (HyperX Cloud)'; on=($t.dev -eq 'b') }) }
   }
   if (-not $script:HasSnd) { throw 'That PC can''t do that.' }
+  if ($b.do -eq 'quiet') { Set-Mark $QuietOn ([bool]$b.on); Start-Quiet; Log "auto quiet $([bool]$b.on)"; return @{ ok=$true } }
   if ($b.do -eq 'app') {
     $lv = -1; $mu = -1; if ($null -ne $b.mute) { $mu = [int][bool]$b.mute } else { $lv = [int](Clamp ([double]$b.level) 100); if ($lv -lt 0) { $lv = 0 } }
     if ([PCR.Snd]::App([string]$b.name, $lv, $mu) -eq 0) { throw 'That app is not making any sound right now.' }; return @{ ok=$true }
@@ -680,7 +737,7 @@ function Use-Sound($b) {
     $id = [string]$b.id; if (-not (@([PCR.Snd]::Devices()) | Where-Object { $_[0] -ceq $id })) { throw 'Those speakers are not connected any more.' }
     if (-not [PCR.Snd]::Use($id)) { throw 'Windows would not switch to those.' }; Log 'switched speakers'; return @{ ok=$true }
   }
-  @{ apps=@([PCR.Snd]::Apps() | Select-Object -First 40 | ForEach-Object { @{ name=$_.name; level=$_.level; muted=$_.muted } }); devices=@([PCR.Snd]::Devices() | ForEach-Object { @{ id=$_[0]; name=$_[1]; on=[bool]$_[2] } }) }
+  @{ quiet=(Test-Path $QuietOn); apps=@([PCR.Snd]::Apps() | Select-Object -First 40 | ForEach-Object { @{ name=$_.name; level=$_.level; muted=$_.muted } }); devices=@([PCR.Snd]::Devices() | ForEach-Object { @{ id=$_[0]; name=$_[1]; on=[bool]$_[2] } }) }
 }
 # ---- How the PC is doing. Reads only, and nothing is installed or changed.
 $PcCode = @'
@@ -754,14 +811,108 @@ function Get-Gpu {
   $script:GpuNow
 }
 function Get-Health($b) {
-  if ($Test) { $f = Join-Path $Dir 'fake-health.json'; if (Test-Path $f) { return Get-Content $f -Raw | ConvertFrom-Json }; return @{ cpu=12; mem=41; mem_gb=32; gpu=@{ name='RTX 4060'; temp=52; load=8; mem=20 }; disks=@(@{ name='C:'; free=212; total=930 }, @{ name='D:'; free=640; total=1863 }); bad=@(); hours=5; cpu_top=@(@{ name='Google Chrome'; cpu=6.1 }, @{ name='Discord'; cpu=2.2 }); mem_top=@(@{ name='Google Chrome'; gb=3.1 }, @{ name='Discord'; gb=0.7 }) } }
+  if ($Test) { $f = Join-Path $Dir 'fake-health.json'; if (Test-Path $f) { $j = Get-Content $f -Raw | ConvertFrom-Json; $j | Add-Member game (Get-Playing) -Force; return $j }; return @{ game=(Get-Playing); cpu=12; mem=41; mem_gb=32; gpu=@{ name='RTX 4060'; temp=52; load=8; mem=20 }; disks=@(@{ name='C:'; free=212; total=930 }, @{ name='D:'; free=640; total=1863 }); bad=@(); hours=5; cpu_top=@(@{ name='Google Chrome'; cpu=6.1 }, @{ name='Discord'; cpu=2.2 }); mem_top=@(@{ name='Google Chrome'; gb=3.1 }, @{ name='Discord'; gb=0.7 }) } }
   if (-not (Test-Pc)) { throw 'That PC can''t show its health.' }
   [PCR.Pc]::Look($(if ($b.quick) { 200 } else { 500 })); $m = [PCR.Pc]::Mem()
   $d = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady -and $_.TotalSize -gt 20GB } | Select-Object -First 6 | ForEach-Object { @{ name=$_.Name.Substring(0, 2); free=[int]($_.AvailableFreeSpace / 1GB); total=[int]($_.TotalSize / 1GB) } })
   if (((Get-Date) - $script:DiskAt).TotalHours -gt 6) { $script:DiskAt = Get-Date; try { $script:DiskBad = @(Get-CimInstance -Namespace root/Microsoft/Windows/Storage -ClassName MSFT_PhysicalDisk -OperationTimeoutSec 4 -ErrorAction Stop | Where-Object { $_.HealthStatus -in 1, 2 } | ForEach-Object { [string]$_.FriendlyName }) } catch { $script:DiskBad = @() } }
   $skip = 'Idle','System','Registry','Memory Compression','vmmem','Secure System'; $t = @([PCR.Pc]::Top | Where-Object { $skip -notcontains $_.name })
-  @{ cpu=[PCR.Pc]::Cpu; mem=[int]$m[0]; mem_gb=[int][Math]::Round($m[1] / 1GB); gpu=(Get-Gpu); disks=$d; bad=@($script:DiskBad); hours=[int]([PCR.Pc]::GetTickCount64() / 3600000)
+  @{ game=(Get-Playing); cpu=[PCR.Pc]::Cpu; mem=[int]$m[0]; mem_gb=[int][Math]::Round($m[1] / 1GB); gpu=(Get-Gpu); disks=$d; bad=@($script:DiskBad); hours=[int]([PCR.Pc]::GetTickCount64() / 3600000)
     cpu_top=@($t | Sort-Object cpu -Descending | Where-Object { $_.cpu -ge 1 } | Select-Object -First 3 | ForEach-Object { @{ name=(Get-Label $_); cpu=$_.cpu } }); mem_top=@($t | Sort-Object mem -Descending | Select-Object -First 3 | ForEach-Object { @{ name=(Get-Label $_); gb=[Math]::Round($_.mem / 1GB, 1) } }) }
+}
+# ---- What's playing: the song name and cover that Windows shows on its own volume pop-up. Nothing is kept.
+$script:AsTask = $null; $script:Mgr = $null; $script:Cover = @{ k=''; p='' }
+function Wait-Win($op, $type) { $t = $script:AsTask.MakeGenericMethod($type).Invoke($null, @($op)); if ($t.Wait(1500)) { $t.Result } }
+function Get-Now($b) {
+  if ($Test) { $f = Join-Path $Dir 'fake-now.json'; if (Test-Path $f) { return Get-Content $f -Raw | ConvertFrom-Json }; return @{ title='' } }
+  Read-Now $b
+}
+function Read-Now($b) {
+  if ($script:AsTask -eq $false) { return @{ title='' } }
+  if (-not $script:Mgr) {
+    try {
+      Add-Type -AssemblyName System.Runtime.WindowsRuntime; [void][Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType=WindowsRuntime]; [void][Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType=WindowsRuntime]
+      $script:AsTask = @([WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+      $script:Mgr = Wait-Win ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+    } catch { Log "now playing not available: $_"; $script:AsTask = $false }
+    if (-not $script:Mgr) { return @{ title='' } }
+  }
+  $l = @($script:Mgr.GetSessions()); $x = @($l | Where-Object { "$($_.GetPlaybackInfo().PlaybackStatus)" -eq 'Playing' })[0]; if (-not $x) { $x = $script:Mgr.GetCurrentSession() }; if (-not $x) { return @{ title='' } }
+  $m = Wait-Win ($x.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties]); if (-not $m -or -not $m.Title) { return @{ title='' } }
+  $k = "$($m.Title)|$($m.Artist)"; if ($k.Length -gt 300) { $k = $k.Substring(0, 300) }
+  $o = @{ title=[string]$m.Title; artist=[string]$m.Artist; playing=("$($x.GetPlaybackInfo().PlaybackStatus)" -eq 'Playing'); key=$k }
+  # The cover is only sent when the phone hasn't got it yet, and made small first.
+  if ($b.pic -and [string]$b.have -cne $k) {
+    if ($script:Cover.k -cne $k -or -not $script:Cover.p) {
+      $p = ''; try { if ($m.Thumbnail) { $st = Wait-Win ($m.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType]); if ($st) { Add-Type -AssemblyName System.Drawing; $in = [IO.WindowsRuntimeStreamExtensions].GetMethod('AsStream', [Type[]]@([Windows.Storage.Streams.IRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime])).Invoke($null, @($st)); if ($in.Length -gt 8MB) { throw 'too big' }; $g = [Drawing.Image]::FromStream($in); $z = [Math]::Min(1, 160 / [Math]::Min($g.Width, $g.Height)); $sm = New-Object Drawing.Bitmap $g, ([Math]::Max(1, [int]($g.Width * $z))), ([Math]::Max(1, [int]($g.Height * $z))); $ms = New-Object IO.MemoryStream; $sm.Save($ms, [Drawing.Imaging.ImageFormat]::Jpeg); $p = [Convert]::ToBase64String($ms.ToArray()); $g.Dispose(); $sm.Dispose(); $in.Dispose() } } } catch { Log "cover: $_" }
+      $script:Cover = @{ k=$k; p=$p }
+    }
+    $o.pic = $script:Cover.p
+  }
+  $o
+}
+# ---- What's taking up space. It measures and opens folders, and has no way to delete, move or change anything.
+$BigCode = @'
+using System; using System.Collections.Generic; using System.IO; using System.Runtime.InteropServices; using System.Threading;
+namespace PCR {
+  public class Big1 { public string name, kind, path, open; public long size; public bool part; }
+  public static class Big {
+    [StructLayout(LayoutKind.Sequential)] struct RB { public int cb; public long size, items; }
+    [DllImport("shell32.dll", CharSet=CharSet.Unicode)] static extern int SHQueryRecycleBin(string root, ref RB r);
+    public static volatile bool Busy; public static DateTime At; public static List<Big1> Done = new List<Big1>();
+    public static long Bin() { RB r = new RB(); r.cb = Marshal.SizeOf(typeof(RB)); return SHQueryRecycleBin(null, ref r) == 0 ? r.size : 0; }
+    // Skips shortcuts to other folders, and files that are only in the cloud.
+    static long Size(string dir, DateTime stop, ref bool part) {
+      long n = 0; Stack<string> s = new Stack<string>(); s.Push(dir);
+      while (s.Count > 0) { if (DateTime.UtcNow > stop) { part = true; break; }
+        try { foreach (FileSystemInfo f in new DirectoryInfo(s.Pop()).EnumerateFileSystemInfos()) { int a = (int)f.Attributes; if ((a & 0x10) != 0) { if ((a & 0x400) == 0) s.Push(f.FullName); } else if ((a & 0x441000) == 0) n += ((FileInfo)f).Length; } } catch { } }
+      return n;
+    }
+    public static void Go(List<Big1> l) {
+      if (Busy) return; Busy = true; Thread t = new Thread(delegate() { try { DateTime all = DateTime.UtcNow.AddMinutes(5); foreach (Big1 b in l) if (b.size < 0) { DateTime one = DateTime.UtcNow.AddSeconds(60); b.size = Size(b.path, one < all ? one : all, ref b.part); } l.Sort(delegate(Big1 a, Big1 b) { return b.size.CompareTo(a.size); }); Done = l; At = DateTime.UtcNow; } finally { Busy = false; } });
+      t.IsBackground = true; t.Priority = ThreadPriority.BelowNormal; t.Start();
+    }
+  }
+}
+'@
+$script:HasBig = $null
+function New-Big($name, $kind, $path, $size, $open) { $x = New-Object PCR.Big1; $x.name = $name; $x.kind = $kind; $x.path = $path; $x.size = $size; $x.open = $open; $x }
+function Get-Libs { $l = @($SteamDir); $v = Join-Path $SteamDir 'steamapps/libraryfolders.vdf'; if (Test-Path $v) { $l += [regex]::Matches((Get-Content $v -Raw), '"path"\s+"([^"]+)"') | ForEach-Object { $_.Groups[1].Value -replace '\\\\', '\' } }; $l }
+function Get-Big {
+  $l = New-Object 'Collections.Generic.List[PCR.Big1]'; $had = @{}
+  $add = { param($n, $k, $p, $z, $o) $f = ''; try { $f = [IO.Path]::GetFullPath($p).TrimEnd('\', '/').ToLower() } catch { return }; if ($had[$f] -or -not (Test-Path -LiteralPath $p)) { return }; $had[$f] = 1; $l.Add((New-Big $n $k $p ([long]$z) $o)) }
+  if ($SteamDir -and (Test-Path $SteamDir)) { foreach ($b in (Get-Libs)) { foreach ($f in @(Get-ChildItem (Join-Path $b 'steamapps') -Filter 'appmanifest_*.acf' -File -ErrorAction SilentlyContinue)) {
+    $t = ''; try { $t = [IO.File]::ReadAllText($f.FullName) } catch { continue }; if ($t -match '"installdir"\s+"([^"]+)"') { $d = $Matches[1]; $n = $d; if ($t -match '"name"\s+"([^"]+)"') { $n = $Matches[1] }; $z = -1; if ($t -match '"SizeOnDisk"\s+"(\d+)"') { $z = [long]$Matches[1] }; & $add $n 'game' (Join-Path $b "steamapps/common/$d") $z "steam://nav/games/details/$($f.BaseName -replace '\D')" } } } }
+  foreach ($f in @(Get-ChildItem $EpicDir -Filter '*.item' -File -ErrorAction SilentlyContinue)) { try { $j = [IO.File]::ReadAllText($f.FullName) | ConvertFrom-Json; if ($j.InstallLocation) { & $add ([string]$j.DisplayName) 'game' ([string]$j.InstallLocation) $(if ($j.InstallSize) { $j.InstallSize } else { -1 }) '' } } catch {} }
+  if (-not $Test) {
+    foreach ($k in @(Get-ChildItem 'HKLM:\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs' -ErrorAction SilentlyContinue)) { $d = [string]$k.GetValue('InstallDir'); if ($d) { & $add (Split-Path ($d.TrimEnd('/', '\')) -Leaf) 'game' ($d -replace '/', '\') -1 '' } }
+    $e = [Environment]; foreach ($x in @(@('Downloads', $DlDir), @('Videos', $e::GetFolderPath('MyVideos')), @('Pictures', $e::GetFolderPath('MyPictures')), @('Documents', $e::GetFolderPath('MyDocuments')), @('Desktop', $e::GetFolderPath('Desktop')), @('Music', $e::GetFolderPath('MyMusic')), @('Minecraft', "$env:APPDATA\.minecraft"))) { if ($x[1]) { & $add $x[0] 'folder' $x[1] -1 '' } }
+    $games = @($had.Keys)
+    foreach ($d in @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady })) {
+      foreach ($g in @(Get-ChildItem -LiteralPath (Join-Path $d.Name 'XboxGames') -Directory -ErrorAction SilentlyContinue)) { & $add $g.Name 'game' $g.FullName -1 '' }
+      foreach ($g in @(Get-ChildItem -LiteralPath $d.Name -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^(Windows.*|Program Files.*|ProgramData|Users|PerfLogs|Recovery|XboxGames|WindowsApps|WpSystem|\$.*|Config\.Msi|MSOCache|Documents and Settings|System Volume Information)$' })) { $q = $g.FullName.ToLower() + '\'; if (-not @($games | Where-Object { ($_ + '\').StartsWith($q) }).Count) { & $add "$($g.Name) ($($d.Name.Substring(0, 2)))" 'folder' $g.FullName -1 '' } }
+    }
+    $z = [PCR.Big]::Bin(); if ($z -gt 0) { $l.Add((New-Big 'Recycle Bin' 'bin' '' $z 'shell:RecycleBinFolder')) }
+  }
+  , $l
+}
+function Use-Storage($b) {
+  if ($null -eq $script:HasBig) { try { Add-Type -TypeDefinition $BigCode; $script:HasBig = $true } catch { $script:HasBig = $false; Log "storage: $_" } }; if (-not $script:HasBig) { throw 'That PC can''t do that.' }
+  if ($b.do -eq 'open') {
+    $x = @([PCR.Big]::Done | Where-Object { $_.name -ceq [string]$b.name })[0]; if (-not $x) { throw 'That is not in the list any more.' }
+    if ($Test) { Log "TEST storage open $($x.name)" } elseif ($x.open) { Start-Process explorer.exe $x.open } else { Start-Process explorer.exe ('"' + $x.path + '"') }; return @{ ok=$true }
+  }
+  if (-not [PCR.Big]::Busy -and ($b.fresh -or ((Get-Date).ToUniversalTime() - [PCR.Big]::At).TotalMinutes -gt 60)) { [PCR.Big]::Go((Get-Big)) }
+  @{ busy=[PCR.Big]::Busy; list=@([PCR.Big]::Done | Where-Object { $_.size -ge $(if ($Test) { 1 } else { 300MB }) } | Select-Object -First 15 | ForEach-Object { @{ name=$_.name; kind=$_.kind; gb=[Math]::Round($_.size / 1GB, 1); part=$_.part; where=$(if ($_.path) { $_.path.Substring(0, [Math]::Min(2, $_.path.Length)) } else { '' }) } }) }
+}
+# ---- Which game is open, for the game report. Worked out from where the program is installed.
+function Get-Playing {
+  if ($Test) { $f = Join-Path $Dir 'fake-game.txt'; if (Test-Path $f) { return (Get-Content $f -Raw).Trim() }; return '' }
+  foreach ($x in @($script:Seen.Values | Sort-Object { $_.at })) {
+    if ($x.title -match '^Minecraft' -and $x.exe -match '\\javaw?\.exe$|Minecraft') { return 'Minecraft' }; if ($x.exe -match '\\RobloxPlayerBeta\.exe$') { return 'Roblox' }
+    if ($x.exe -match '\\(?:steamapps\\common|Epic Games|Ubisoft Game Launcher\\games|XboxGames|Riot Games)\\([^\\]+)\\' -and $Matches[1] -notmatch '(?i)launcher|wallpaper|steamvr|redist|blender|obs|aseprite|soundpad|voicemod|crosshair' -and $x.exe -notmatch '(?i)launcher|crash|setup|riotclient') { return ($Matches[1] -replace '^Tom Clancy.s ', '' -replace "[$([char]0xAE)$([char]0x2122)]", '') }
+  }
+  ''
 }
 # ---- Undo: remember which apps closed, however they were closed, so they can be opened again. Kept in memory only.
 $script:Closed = New-Object Collections.ArrayList; $script:Seen = @{}; $script:SeenAt = [datetime]::MinValue
@@ -772,7 +923,7 @@ function Watch-Closed {
   $now = @{}
   foreach ($w in [PCR.Wnd]::All()) {
     $id = [int]$w.Pid; if ($now.ContainsKey($id)) { continue }
-    if (-not $script:Seen.ContainsKey($id)) { $exe = [PCR.Pc]::Exe([uint32]$id); $n = [IO.Path]::GetFileNameWithoutExtension($exe); $l = ''; if ($exe -and $n -notmatch $NotAgain -and $NotApps -notcontains $n) { try { $l = "$([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileDescription)".Trim() } catch {}; if (-not $l -or $l.Length -gt 60) { $l = $n } }; $script:Seen[$id] = @{ exe=$exe; name=$l; aumid=$(if ($exe -like '*\WindowsApps\*') { [PCR.Pc]::Aumid([uint32]$id) } else { '' }); at=Get-Date } }
+    if (-not $script:Seen.ContainsKey($id)) { $exe = [PCR.Pc]::Exe([uint32]$id); $n = [IO.Path]::GetFileNameWithoutExtension($exe); $l = ''; if ($exe -and $n -notmatch $NotAgain -and $NotApps -notcontains $n) { try { $l = "$([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileDescription)".Trim() } catch {}; if (-not $l -or $l.Length -gt 60) { $l = $n } }; $script:Seen[$id] = @{ exe=$exe; name=$l; title=[string]$w.Title; aumid=$(if ($exe -like '*\WindowsApps\*') { [PCR.Pc]::Aumid([uint32]$id) } else { '' }); at=Get-Date } }
     $now[$id] = $true
   }
   foreach ($id in @($script:Seen.Keys)) {
@@ -866,6 +1017,98 @@ function Use-Discord($b) {
   $r = [PCR.Dc]::Go([uint32[]]$p, $what, $want, $(if ($want -ge 0) { 8000 } else { 4500 })); @{ open=$true; found=($r[0] -ge 0); mute=($r[0] -eq 1); deafen=($r[1] -eq 1); sure=($r[2] -eq 1) }
 }
 $Clips = @{ gamebar=@(0x5B,0x12,0x47); nvidia=@(0x12,0x79); amd=@(0x11,0x10,0x53); medal=@(,0x77); discord=@(0x12,0x43) }  # Win+Alt+G, Alt+F10, Ctrl+Shift+S, F8, Alt+C
+# ---- Who is in your Discord call, and who is talking. Uses Discord's own connection for other programs on the same PC, with an
+# app you make in your own Discord account. It only reads the call. Your keys are locked to your Windows account and never leave this PC,
+# except to Discord when signing in.
+$RpcCode = @'
+using System; using System.Collections; using System.Collections.Concurrent; using System.Collections.Generic; using System.IO; using System.IO.Pipes; using System.Net; using System.Security.Cryptography; using System.Text; using System.Threading; using System.Web.Script.Serialization;
+namespace PCR {
+  public class Who { public string id, name; public bool mute, deaf; public DateTime till; }
+  public static class Rpc {
+    static string file, pipeName, tokenUrl; static bool run; static volatile bool fresh; static readonly object L = new object(); static List<Who> now = new List<Who>(); static string room = "", me = "";
+    public static volatile string State = "off", Err = "";
+    static readonly JavaScriptSerializer J = new JavaScriptSerializer();
+    static string Lock(string s) { return Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(s), null, DataProtectionScope.CurrentUser)); }
+    static string Open(string s) { return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(s), null, DataProtectionScope.CurrentUser)); }
+    static string[] Keys() { string[] l = File.ReadAllLines(file); return new string[] { l[0].Trim(), Open(l[1]), l.Length > 2 && l[2] != "" ? Open(l[2]) : "" }; }
+    static void Keep(string id, string secret, string refresh) { File.WriteAllLines(file, new string[] { id, Lock(secret), refresh == "" ? "" : Lock(refresh) }); }
+    public static void Save(string id, string secret) { Keep(id, secret, ""); State = "starting"; fresh = true; }
+    public static void Start(string f, string p, string u) { file = f; pipeName = p; tokenUrl = u; if (run) return; run = true; Thread t = new Thread(Loop); t.IsBackground = true; t.Start(); }
+    public static void Read(List<Who> l, out string r, out string m) { lock (L) { l.AddRange(now); r = room; m = me; } }
+    static void Clear() { lock (L) { now = new List<Who>(); room = ""; } }
+    static void Loop() { while (true) { if (File.Exists(file) && (fresh || State != "no")) { fresh = false; try { Session(); } catch (Exception e) { if (State != "no" && State != "keys") Err = e.GetType().Name + ": " + e.Message; if (State != "no" && State != "keys") State = e is TimeoutException || e is IOException || e is ObjectDisposedException ? "closed" : "problem"; } Clear(); } for (int i = 0; i < 50 && !fresh; i++) Thread.Sleep(State == "keys" ? 1000 : 200); } }
+    static string S(object o, string k) { Dictionary<string, object> d = o as Dictionary<string, object>; object v; return d != null && d.TryGetValue(k, out v) && v != null ? v.ToString() : ""; }
+    static object O(object o, string k) { Dictionary<string, object> d = o as Dictionary<string, object>; object v; return d != null && d.TryGetValue(k, out v) ? v : null; }
+    static bool B(object o, string k) { return S(o, k) == "True"; }
+    static NamedPipeClientStream p; static BlockingCollection<Dictionary<string, object>> q; static int nonce;
+    static readonly object W = new object();
+    static void Put(int op, object o) { byte[] b = Encoding.UTF8.GetBytes(J.Serialize(o)), m = new byte[b.Length + 8]; BitConverter.GetBytes(op).CopyTo(m, 0); BitConverter.GetBytes(b.Length).CopyTo(m, 4); b.CopyTo(m, 8); lock (W) { p.Write(m, 0, m.Length); p.Flush(); } }
+    static void Fill(NamedPipeClientStream s, byte[] b) { int n = 0; while (n < b.Length) { int k = s.Read(b, n, b.Length - n); if (k <= 0) throw new IOException(); n += k; } }
+    static string Ask(string cmd, object args, string evt) { string n = (++nonce).ToString(); Dictionary<string, object> d = new Dictionary<string, object>(); d["cmd"] = cmd; d["nonce"] = n; d["args"] = args; if (evt != null) d["evt"] = evt; Put(1, d); return n; }
+    static Dictionary<string, object> Next(int ms) { Dictionary<string, object> d; return q.TryTake(out d, ms) ? d : null; }
+    static Dictionary<string, object> Wait(string n, int ms) { DateTime end = DateTime.UtcNow.AddMilliseconds(ms); while (true) { int left = (int)(end - DateTime.UtcNow).TotalMilliseconds; if (left <= 0) throw new TimeoutException(); Dictionary<string, object> d = Next(left); if (d == null) throw new TimeoutException(); if (S(d, "cmd") == "GONE") throw new IOException(); if (S(d, "nonce") == n) return d; Event(d); } }
+    static string Token(string id, string secret, string more) {
+      ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; HttpWebRequest w = (HttpWebRequest)WebRequest.Create(tokenUrl); w.Method = "POST"; w.ContentType = "application/x-www-form-urlencoded"; w.Timeout = 15000; w.UserAgent = "PC Remote (https://github.com/Stxrmoni/pc-remote, 1)";
+      byte[] b = Encoding.UTF8.GetBytes("client_id=" + Uri.EscapeDataString(id) + "&client_secret=" + Uri.EscapeDataString(secret) + "&" + more); using (Stream s = w.GetRequestStream()) s.Write(b, 0, b.Length);
+      try { using (WebResponse a = w.GetResponse()) using (StreamReader r = new StreamReader(a.GetResponseStream())) { object o = J.DeserializeObject(r.ReadToEnd()); Keep(id, secret, S(o, "refresh_token")); return S(o, "access_token"); } } catch (WebException e) { HttpWebResponse r = e.Response as HttpWebResponse; if (r == null) throw new IOException(); int c = (int)r.StatusCode; r.Close(); if (c == 400 || c == 401) return ""; throw new IOException(); }
+    }
+    static void Event(Dictionary<string, object> d) {
+      string e = S(d, "evt"); object x = O(d, "data"); if (e != "SPEAKING_START" && e != "SPEAKING_STOP") return; string id = S(x, "user_id");
+      lock (L) foreach (Who w in now) if (w.id == id) w.till = e == "SPEAKING_START" ? DateTime.UtcNow.AddMinutes(2) : DateTime.UtcNow.AddMilliseconds(700);
+    }
+    static void Session() {
+      string[] k = Keys(); p = null; for (int i = 0; i < 10 && p == null; i++) { NamedPipeClientStream t = new NamedPipeClientStream(".", pipeName + i, PipeDirection.InOut, PipeOptions.Asynchronous); try { t.Connect(i == 0 ? 400 : 50); p = t; } catch { t.Dispose(); } } if (p == null) throw new IOException();
+      q = new BlockingCollection<Dictionary<string, object>>(); NamedPipeClientStream mine = p; BlockingCollection<Dictionary<string, object>> box = q;
+      Thread rd = new Thread(delegate() { try { while (true) { byte[] h = new byte[8]; Fill(mine, h); int op = BitConverter.ToInt32(h, 0), n = BitConverter.ToInt32(h, 4); if (n < 0 || n > 4000000) break; byte[] b = new byte[n]; Fill(mine, b); if (op == 2) break; Dictionary<string, object> o = J.DeserializeObject(Encoding.UTF8.GetString(b)) as Dictionary<string, object>; if (op == 3) { object pong = o; ThreadPool.QueueUserWorkItem(delegate { try { Put(4, pong); } catch { } }); } else if (o != null) box.Add(o); } } catch (Exception x) { if (!(x is IOException || x is ObjectDisposedException)) Err = x.GetType().Name + ": " + x.Message; } Dictionary<string, object> g = new Dictionary<string, object>(); g["cmd"] = "GONE"; box.Add(g); }); rd.IsBackground = true; rd.Start();
+      try {
+        Dictionary<string, object> a = new Dictionary<string, object>(); a["v"] = 1; a["client_id"] = k[0]; Put(0, a); Dictionary<string, object> hi = Next(8000); if (hi == null || S(hi, "evt") != "READY") { State = "keys"; throw new Exception(); }
+        string tok = k[2] == "" ? "" : Token(k[0], k[1], "grant_type=refresh_token&refresh_token=" + Uri.EscapeDataString(k[2]));
+        if (tok == "") {
+          State = "allow"; a = new Dictionary<string, object>(); a["client_id"] = k[0]; a["scopes"] = new string[] { "rpc", "identify" }; Dictionary<string, object> r = Wait(Ask("AUTHORIZE", a, null), 180000); string code = S(O(r, "data"), "code"); if (S(r, "evt") == "ERROR" || code == "") { State = "no"; throw new Exception(); }
+          tok = Token(k[0], k[1], "grant_type=authorization_code&code=" + Uri.EscapeDataString(code) + "&redirect_uri=" + Uri.EscapeDataString("http://localhost")); if (tok == "") { State = "keys"; throw new Exception(); }
+        }
+        a = new Dictionary<string, object>(); a["access_token"] = tok; Dictionary<string, object> au = Wait(Ask("AUTHENTICATE", a, null), 15000); if (S(au, "evt") == "ERROR") { State = "keys"; throw new Exception(); } lock (L) me = S(O(O(au, "data"), "user"), "id"); State = "ok";
+        string at = ""; while (!fresh) {
+          Dictionary<string, object> c = Wait(Ask("GET_SELECTED_VOICE_CHANNEL", new Dictionary<string, object>(), null), 10000); object x = S(c, "evt") == "ERROR" ? null : O(c, "data"); string ch = S(x, "id"); List<Who> l = new List<Who>(); IEnumerable vs = O(x, "voice_states") as IEnumerable;
+          if (vs != null) foreach (object v in vs) { Who w = new Who(); object u = O(v, "user"), st = O(v, "voice_state"); w.id = S(u, "id"); w.name = S(v, "nick"); if (w.name == "") w.name = S(u, "global_name"); if (w.name == "") w.name = S(u, "username"); w.deaf = B(st, "deaf") || B(st, "self_deaf"); w.mute = w.deaf || B(st, "mute") || B(st, "self_mute") || B(st, "suppress"); if (w.id != "") l.Add(w); }
+          lock (L) { if (ch == at) foreach (Who w in l) foreach (Who o in now) if (o.id == w.id) w.till = o.till; now = l; room = S(x, "name"); }
+          if (ch != at) { foreach (string e in new string[] { "SPEAKING_START", "SPEAKING_STOP" }) { Dictionary<string, object> f = new Dictionary<string, object>(); if (at != "") { f["channel_id"] = at; Wait(Ask("UNSUBSCRIBE", f, e), 10000); } if (ch != "") { f = new Dictionary<string, object>(); f["channel_id"] = ch; Wait(Ask("SUBSCRIBE", f, e), 10000); } } at = ch; }
+          DateTime till = DateTime.UtcNow.AddSeconds(ch == "" ? 5 : 3); while (DateTime.UtcNow < till && !fresh) { Dictionary<string, object> d = Next(200); if (d == null) continue; if (S(d, "cmd") == "GONE") throw new IOException(); Event(d); }
+        }
+      } finally { mine.Dispose(); }
+    }
+  }
+}
+'@
+$RpcFile = Join-Path $Dir 'discord-keys.txt'; $script:HasRpc = $null; $script:RpcForm = $null
+function Start-Rpc {
+  if ($Test -or $script:HasRpc -eq $false) { return }
+  if (-not $script:HasRpc) { try { Add-Type -AssemblyName System.Web.Extensions, System.Security, System.Core; Add-Type -TypeDefinition $RpcCode -ReferencedAssemblies System.Web.Extensions, System.Security, System.Core, System; $script:HasRpc = $true } catch { $script:HasRpc = $false; Log "discord call: $_"; return } }
+  [PCR.Rpc]::Start($RpcFile, $(if ($env:PCREMOTE_DISCORD_PIPE) { $env:PCREMOTE_DISCORD_PIPE } else { 'discord-ipc-' }), $(if ($env:PCREMOTE_DISCORD_TOKEN) { $env:PCREMOTE_DISCORD_TOKEN } else { 'https://discord.com/api/oauth2/token' }))
+}
+function Get-Call {
+  if ($Test) { $f = Join-Path $Dir 'fake-call.json'; if (Test-Path $f) { return Get-Content $f -Raw | ConvertFrom-Json }; return @{ state='off'; people=@() } }
+  if (-not (Test-Path $RpcFile)) { return @{ state='off'; people=@() } }; Start-Rpc; if (-not $script:HasRpc) { return @{ state='problem'; people=@() } }
+  $l = New-Object 'Collections.Generic.List[PCR.Who]'; $room = ''; $me = ''; [PCR.Rpc]::Read($l, [ref]$room, [ref]$me); $n = (Get-Date).ToUniversalTime()
+  @{ state=[PCR.Rpc]::State; room=$room; people=@($l | Select-Object -First 25 | ForEach-Object { @{ name=$_.name; you=($_.id -eq $me); mute=$_.mute; deaf=$_.deaf; talking=($_.till -gt $n -and -not $_.mute) } }) }
+}
+# A small window at the PC for the two keys, so they are never typed on a phone or sent anywhere else.
+function Show-DiscordSetup {
+  if ($script:RpcForm -and -not $script:RpcForm.IsDisposed) { $script:RpcForm.Activate(); return }
+  $f = New-Object Windows.Forms.Form; $f.Text = 'Connect Discord'; $f.ClientSize = New-Object Drawing.Size 480, 402; $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false; $f.Font = New-Object Drawing.Font 'Segoe UI', 10; $f.AutoScaleMode = 'Dpi'
+  $put = { param($c, $x, $y, $w, $h) $c.SetBounds($x, $y, $w, $h); $f.Controls.Add($c); $c }
+  $t = & $put (New-Object Windows.Forms.Label) 20 16 440 152; $t.Text = "This lets your phone show who is in your call and who is talking.`r`n`r`n1. Open Discord's page and sign in. Choose New Application and call it PC Remote.`r`n2. Open OAuth2 on the left. Under Redirects, add  http://localhost  and save.`r`n3. Copy the Client ID and the Client Secret from that page into the boxes."
+  $o = & $put (New-Object Windows.Forms.Button) 20 172 200 34; $o.Text = 'Open Discord''s page'; $o.add_Click({ Start-Process 'https://discord.com/developers/applications' })
+  $a = & $put (New-Object Windows.Forms.Label) 20 218 440 22; $a.Text = 'Client ID'; $script:RpcId = & $put (New-Object Windows.Forms.TextBox) 20 240 440 28
+  $a = & $put (New-Object Windows.Forms.Label) 20 274 440 22; $a.Text = 'Client Secret (stays on this PC)'; $script:RpcKey = & $put (New-Object Windows.Forms.TextBox) 20 296 440 28; $script:RpcKey.UseSystemPasswordChar = $true
+  $script:RpcSay = & $put (New-Object Windows.Forms.Label) 20 330 290 60; $g = & $put (New-Object Windows.Forms.Button) 320 346 140 38; $g.Text = 'Connect'; $f.AcceptButton = $g
+  $g.add_Click({
+    $i = $script:RpcId.Text.Trim(); $k = $script:RpcKey.Text.Trim(); if ($i -notmatch '^\d{15,22}$') { $script:RpcSay.Text = 'The Client ID is a long number.'; return }; if ($k -notmatch '^[\w\-]{20,64}$') { $script:RpcSay.Text = 'The Client Secret does not look right. Press Reset Secret on that page to get one.'; return }
+    Start-Rpc; if (-not $script:HasRpc) { $script:RpcSay.Text = 'That did not work on this PC.'; return }; [PCR.Rpc]::Save($i, $k); $script:RpcKey.Text = ''; $script:RpcSay.Text = 'Now press Authorize in Discord.'; Log 'discord keys saved'
+  })
+  $script:RpcForm = $f; $f.Show(); $f.Activate()
+}
+function Watch-Rpc { if ($script:HasRpc -and [PCR.Rpc]::Err -ne ''-and [PCR.Rpc]::Err -ne $script:RpcErr) { $script:RpcErr = [PCR.Rpc]::Err; Log "discord call: $script:RpcErr" }; if ($script:RpcForm -and -not $script:RpcForm.IsDisposed -and $script:HasRpc) { $w = $(switch ([PCR.Rpc]::State) { 'ok' { 'Connected. You can close this.' } 'no' { 'You pressed Cancel in Discord. Press Connect to try again.' } 'keys' { 'Discord did not accept those keys. Check them, and that the redirect is http://localhost' } 'closed' { 'Open Discord on this PC first.' } default { '' } }); if ($w -and $script:RpcSay.Text -ne $w -and $script:RpcKey.Text -eq '') { $script:RpcSay.Text = $w } } }
 function Save-Clip([string]$how) {
   if (-not $Clips.ContainsKey($how)) {
     $n = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName })
@@ -1429,8 +1672,8 @@ function Handle($client) {
     try { Send-Json $s 200 (Open-Site ([string]$body.url) ([string]$body.how)) } catch { Log "site: $_"; Send-Json $s 400 @{ error='That PC could not open that site.' } }
     return
   }
-  if ($method -eq 'POST' -and $path -in '/api/health','/api/reopen','/api/discord') {
-    try { Send-Json $s 200 $(switch ($path) { '/api/health' { Get-Health $body } '/api/reopen' { Use-Reopen $body } default { Use-Discord $body } }) } catch { $m = [string]$_.Exception.Message; Log "${path}: $m"; Send-Json $s 400 @{ error=$(if ($m -match '^That ') { $m } else { 'That did not work on the PC.' }) } }
+  if ($method -eq 'POST' -and $path -in '/api/health','/api/reopen','/api/discord','/api/now','/api/storage','/api/call') {
+    try { Send-Json $s 200 $(switch ($path) { '/api/health' { Get-Health $body } '/api/reopen' { Use-Reopen $body } '/api/now' { Get-Now $body } '/api/storage' { Use-Storage $body } '/api/call' { Get-Call } default { Use-Discord $body } }) } catch { $m = [string]$_.Exception.Message; Log "${path}: $m"; Send-Json $s 400 @{ error=$(if ($m -match '^That ') { $m } else { 'That did not work on the PC.' }) } }
     return
   }
   if ($method -eq 'POST' -and $path -eq '/api/sound') {
@@ -1509,6 +1752,7 @@ $listener = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Any), $Port
 try { $listener.Start() } catch { Log "Could not start (already running?): $_"; exit 1 }
 Log "started on port $Port"
 Start-Tray
+if (-not $Test) { try { Start-Quiet; if (Test-Path $RpcFile) { Start-Rpc } } catch { Log "start: $_" } }
 $waiting = New-Object Collections.ArrayList
 while ($true) {
   try {
@@ -1520,7 +1764,7 @@ while ($true) {
       } elseif (((Get-Date) - $w.T).TotalSeconds -gt 10) { $waiting.Remove($w); $w.C.Close() }
     }
     if (-not $Test) { [PCR.In]::LetGo() }
-    Run-Tray; Run-Restart; Run-Night; Run-Pending; Watch-Downloads; Watch-Games; Watch-Jarvis; Watch-Site; Watch-Closed; Watch-Discord
+    Run-Tray; Run-Restart; Run-Night; Run-Pending; Watch-Downloads; Watch-Games; Watch-Jarvis; Watch-Site; Watch-Closed; Watch-Discord; Watch-Rpc
   } catch { Log "loop error: $_" }
   Start-Sleep -Milliseconds $(if (((Get-Date) - $script:LastInput).TotalSeconds -lt 3) { 5 } else { 60 })
 }

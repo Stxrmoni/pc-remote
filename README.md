@@ -21,6 +21,10 @@ Control a Windows PC from your phone: open apps, change the volume, use a trackp
 - Volume dial, mute, play/pause, and a separate volume for each app making sound
 - Mute or deafen yourself on Discord without opening it. It presses Discord's own buttons
 - Undo: "undo that" puts back a volume, a speaker or an app, and What's open lists apps that closed lately
+- Auto quiet: music and videos turn down while someone talks on Discord, then back up
+- Sound presets: "save this as gaming sound", then "gaming sound" sets every app at once
+- The song that's playing, and who is in your Discord call and talking
+- Game reports, and a list of what takes up space. It opens things for you and can't delete anything
 - PC health: graphics card temperature, processor, memory and free storage, with a warning if something is wrong. Windows doesn't share the processor's temperature
 - Trackpad and keyboard, protected by a PIN
 - Lock, sleep, restart and shut down
@@ -129,6 +133,12 @@ sudo tailscale serve --bg --https=8443 8770
 Port 8443 keeps it from replacing another app that already uses the main address. Run `tailscale serve status` first to check that 8443 is free too.
 
 Then open the `https://...ts.net:8443` address it shows, with `/#` and your key on the end. Recordings are sent to Groq to be turned into text.
+
+## Showing your Discord call
+
+This uses your own free Discord app, so your keys stay on your PC. At the PC, right-click the PC Remote icon near the clock and pick **Connect Discord**. The window lists the steps, which take about 3 minutes. Then press Authorize in Discord.
+
+Discord calls the permission it asks for control of your Discord on this PC. PC Remote only uses it to read who is in your call. To stop it, remove the app under Discord's **User Settings > Authorized Apps** and delete `discord-keys.txt`.
 
 ## Jarvis
 

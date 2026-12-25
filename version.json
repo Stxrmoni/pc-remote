@@ -1,31 +1,32 @@
 {
- "version": 21,
+ "version": 22,
  "notes": [
-  "PC health on the Control tab: graphics card temperature, processor, memory and free storage. You get a warning if something is wrong",
-  "Mute me and Deafen me buttons for Discord, or just say it. It works while Discord is minimised or behind a game",
-  "Undo: say 'undo that', or reopen an app from Closed lately in What's open, even one you closed by hand",
-  "Every app that is making sound has its own volume bar and mute button",
-  "Jarvis's panel now matches the theme on your phone"
+  "Home is simpler: the list of apps is gone, because you can just ask",
+  "Auto quiet: music turns down while someone talks on Discord, then back up. Turn it off under Control, App volumes",
+  "Sound presets: set each app how you like, say 'save this as gaming sound', then 'gaming sound' sets them all",
+  "The song that's playing, with its cover, on the Control tab",
+  "Who's in your Discord call and who's talking. Set it up once at the PC: right-click the PC Remote icon and pick Connect Discord",
+  "Game reports, and what's taking up space, under PC health"
  ],
  "main": {
-  "helper.ps1": "7af1d98b4bf4b6e51a8cfb27430265c6434c09ee69ae67e06c4071096003e5d5",
-  "page.html": "9c887de2c52c69c5381f2d668e8ac4665af6e7e779d291ddecbc3594722e6597",
+  "helper.ps1": "6fde163f33c11ba729128f96e3a0adfc9d8f6338aa92969c36c0d4b6fff4747a",
+  "page.html": "e6263d4619e599ef7b54ff918dd9f3c4d60c649773f58871aea557fa90e97810",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
   "addapps.ps1": "d6d91cd94aa2bb9256e0ffa1b14519060c1f9eaff6682bdd268f6301f237f752",
   "games.ps1": "61d87b139208c30e5a9e95efb8aa35a481f5567d5415657a55d6da734b386913",
   "pair.ps1": "25413361a1001a32329f6327479c892bfba25b0582a0febb13f7d7a1056159a1",
   "pair-template.html": "7edcb06b94adc53ae34e459d44dd12a54bb155969880e65e3a2b66167ee0bea4",
   "pin.ps1": "23c6f15874737ece7b8ae9dee3c45062ff6197764e2f2bb472b30a549150951c",
-  "version.txt": "6e2ae11dad0616f66bbb2b6e6556f580bb987fd911d7132aa6bee2bfc7cc7b52"
+  "version.txt": "f14b4987904bcb5814e4459a057ed4d20f58a633152288a761214dcd28780b56"
  },
  "server": {
-  "server.py": "a855dd70176dc77cb0338fcd4722be795440443543cfba13480d7175ba5a9ce4",
-  "page.html": "9c887de2c52c69c5381f2d668e8ac4665af6e7e779d291ddecbc3594722e6597",
+  "server.py": "07f050564f2869501da29f5dc3e52754bb38a9e796ecdf93f30918e4d08dbbff",
+  "page.html": "e6263d4619e599ef7b54ff918dd9f3c4d60c649773f58871aea557fa90e97810",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
-  "version.txt": "6e2ae11dad0616f66bbb2b6e6556f580bb987fd911d7132aa6bee2bfc7cc7b52"
+  "version.txt": "f14b4987904bcb5814e4459a057ed4d20f58a633152288a761214dcd28780b56"
  },
  "extra": {
-  "jarvis.py": "dee48073c7785a9adba990a7be5c5c27f39d7fce7284a1b1a59f885c7191ec05",
+  "jarvis.py": "28cf7484910a8c22e19fd1d977c6febadb428468c37f3ffa0879d53fda1a9202",
   "jarvis-setup.ps1": "ee2474a82914a4fbe6fb9ceeca47329ec0c0c96812924e62efc0262a5161d63d",
   "jarvis-requirements.txt": "9f6389a34b62267dbee0f57da91bda55f8e102e3d1aca5c098655960eee51013"
  }
