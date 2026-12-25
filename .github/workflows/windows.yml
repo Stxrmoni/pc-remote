@@ -51,6 +51,21 @@ jobs:
             ring.png
             sides.png
           if-no-files-found: ignore
+  extras:
+    if: github.ref != 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: LABSN/sound-ci-helpers@v1  # pretend speakers
+      - shell: powershell
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\extras.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: discord-setup
+          path: discord-setup.png
+          if-no-files-found: ignore
   free-ai:
     if: github.ref != 'refs/heads/main'
     runs-on: ubuntu-latest

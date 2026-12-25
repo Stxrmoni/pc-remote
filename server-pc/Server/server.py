@@ -1207,7 +1207,7 @@ def learned(text):
     for p in sorted(phrases(), key=lambda p: -len(p['say'])):
         if f' {p["say"]} ' in t and not leftover(t.replace(f' {p["say"]} ', ' ')): return p['do']
 VERBS = 'open|play|watch|turn|set|start|launch|join|lock|mute|pause|shut|restart|google|search|put|go|close|make|get'
-HELP = ('Try: open an app, close an app, play a song, play a YouTuber on YouTube, watch a movie, pause, next song, volume 40, google something, mute me on Discord, undo that, how\'s my PC, shut down in 30 minutes, or done for the night. Or ask a question, like how many people are playing my game. '
+HELP = ('Try: open an app, close an app, play a song, play a YouTuber on YouTube, watch a movie, pause, next song, volume 40, google something, mute me on Discord, who\'s in my call, what song is this, gaming sound, undo that, how\'s my PC, what\'s taking up space, shut down in 30 minutes, or done for the night. Or ask a question, like how many people are playing my game. '
         'You can teach me too: when I say game time, open Siege.')
 
 # ---- Memory: things you asked it to remember, and a log of what you asked. Both stay in a file on this PC, and only your
@@ -1428,6 +1428,9 @@ def put_back(x):
     if k == 'app': newer('sound', {'do': 'app', 'name': x['name'], 'level': x['level']}); newer('sound', {'do': 'app', 'name': x['name'], 'mute': x['muted']}); return {'say': f'{x["label"]} is back to {"muted" if x["muted"] else str(x["level"]) + " percent"}.'}
     if k == 'device': newer('sound', {'do': 'device', 'id': x['id']}); return {'say': f'Sound comes out of {x["name"]} again.'}
     if k == 'discord': return discord(x['do'], False)
+    if k == 'levels':
+        if x['volume'] is not None: helper('volume', {'level': x['volume']})
+        set_levels(x['apps']); return {'say': 'Your sound levels are back how they were.'}
     old = {str(o['name']) for o in newer('reopen', {}).get('up') or [] if num(o.get('ago')) > time.time() - x['at'] + 8}  # already open before you asked
     n = [a for a in open_list() if not a['hidden'] and a['name'] not in old and any(a in matching(w, [a]) for w in x['names'])]
     if not n: return {'say': f'{x["names"][0]} is not open any more.' if len(x['names']) == 1 else 'Those are not open any more.'}
@@ -1499,8 +1502,10 @@ def nurse():
     """Looks once a minute while your PC is on. Heat and memory have to last three minutes before it says anything, and it only says each thing once a day."""
     while True:
         time.sleep(float(os.environ.get('T_NURSE', 60))); ctx.dev = devs[0]; ctx.phone = None
-        if not online(): WORRY.pop('n', None); continue
-        try: got = worries(health(True))
+        if not online(): WORRY.pop('n', None); track('', None); continue
+        try:
+            h = health(True); track(str(h.get('game') or '')[:60], h); got = worries(h)
+            if not D().c.get('quiet_set') and D().c.get('main_key'): auto_quiet(True)  # on to begin with for your own PC, once
         except (Offline, Refused, ValueError, KeyError, TypeError, IndexError): continue
         n = WORRY.get('n') or {}; WORRY['n'] = n = {k: n.get(k, 0) + 1 for k, _, _ in got}
         for k, say, text in got:
@@ -1510,6 +1515,104 @@ def tint():
     if not opt('match'): return None
     try: t = next(x for x in json.loads(re.search(r'const TH=(\[\[.*?\]\]);', open(os.path.join(DIR, 'page.html'), encoding='utf8').read())[1]) if x[0] == cfg.get('theme', 'forest')); return [t[4], t[6], t[7]]
     except (OSError, ValueError, StopIteration, TypeError, IndexError): return None
+
+# ---- Song, call, storage, sound presets and game reports. All for your own PC, from your own phone or Jarvis.
+def now_playing(b=None): r = newer('now', {'pic': bool((b or {}).get('pic')), 'have': str((b or {}).get('have') or '')[:300]}); return {**r, 'title': str(r.get('title') or '')[:200], 'artist': str(r.get('artist') or '')[:200]}
+def call(): r = newer('call', {}); return {'state': str(r.get('state') or 'off'), 'room': str(r.get('room') or '')[:60], 'people': [{'name': str(x.get('name'))[:40], **{k: bool(x.get(k)) for k in ('you', 'mute', 'deaf', 'talking')}} for x in r.get('people') or [] if isinstance(x, dict) and x.get('name')]}
+CALL = {'off': 'I can\'t see your Discord call yet. At your PC, right-click the PC Remote icon near the clock and pick Connect Discord.', 'allow': 'Discord is waiting for you to press Authorize on your PC.', 'no': 'Discord was not allowed. At your PC, pick Connect Discord again.',
+        'keys': 'Discord did not accept the keys. At your PC, pick Connect Discord and check them.', 'closed': 'Discord is not open.', 'starting': 'Still connecting to Discord. Try again in a moment.', 'problem': 'Discord\'s connection had a problem. I will keep trying.'}
+def listed(l): return l[0] if len(l) == 1 else ', '.join(l[:-1]) + ' and ' + l[-1]
+def storage(b):
+    if b.get('do') == 'open':
+        r = newer('storage', {'do': 'open', 'name': str(b.get('name'))[:200]})
+        return {'say': r.get('error') or 'Opened on your PC.'}
+    return newer('storage', {'fresh': b.get('fresh') is True}, timeout=15)
+def presets(): return D().c.setdefault('sounds', {})
+def save_preset(name):
+    n = norm(re.sub(r'\b(?:sounds?|preset|levels?|volumes?|mix)\b', ' ', name, flags=re.I))[:24].strip()
+    if not n: raise ValueError('Give it a name, such as gaming.')
+    if n not in presets() and len(presets()) >= 8: raise ValueError('You can have 8 presets. Remove one first.')
+    l = {a['id']: 0 if a['muted'] else a['level'] for a in sound_apps()}; v = (D().seen['data'] or {}).get('volume')
+    if not l: raise ValueError('Nothing is making sound right now, so there is nothing to save.')
+    with lock: presets()[n] = {'apps': l, 'volume': v if isinstance(v, int) else None}; save()
+    return {'say': f'Saved. Say "{n} sound" to use it.'}
+def use_preset(n):
+    x = presets()[n]; was = {a['id']: a for a in sound_apps()}; todo = [i for i in x['apps'] if i in was]; v0 = (D().seen['data'] or {}).get('volume')
+    if x.get('volume') is not None: helper('volume', {'level': x['volume']})
+    if set_levels({i: (x['apps'][i], x['apps'][i] == 0) for i in todo}) or x.get('volume') is not None: did('levels', apps={i: (was[i]['level'], was[i]['muted']) for i in todo}, volume=v0 if isinstance(v0, int) else None)
+    miss = len(x['apps']) - len(todo); return {'say': f'{n.capitalize()} sound is on.' + (f' {miss} {"app isn" if miss == 1 else "apps aren"}\'t making sound yet, so I skipped {"it" if miss == 1 else "them"}.' if miss else '')}
+def set_levels(l):
+    n = 0
+    for i, (v, m) in l.items():
+        try:
+            if v or not m: newer('sound', {'do': 'app', 'name': i, 'level': v})
+            newer('sound', {'do': 'app', 'name': i, 'mute': m})
+            n += 1
+        except (Refused, ValueError): pass
+    return n
+def drop_preset(n):
+    with lock: gone = presets().pop(n, None); save()
+    return {'say': f'Removed {n}.' if gone else 'There is no preset with that name.'}
+def auto_quiet(on):
+    if not newer('sound', {'do': 'quiet', 'on': on}).get('ok'): raise ValueError('Update PC Remote on that PC first.')
+    with lock: D().c['quiet_set'] = True; save()
+    return {'say': 'OK, music turns down while someone talks on Discord.' if on else 'OK, music stays as it is when someone talks.'}
+def long(mins): h, m = divmod(max(1, round(mins)), 60); return ' '.join(x for x in ((f'{h} hour{"s" * (h > 1)}' if h else ''), (f'{m} minute{"s" * (m > 1)}' if m else '')) if x)
+def games(): return cfg.setdefault('games', [])
+PLAY = {}
+def track(name, h):
+    """Called once a minute. Keeps one line for each time you play: which game, how long, and how hot the graphics card got."""
+    now = time.time(); hot = num(((h or {}).get('gpu') or {}).get('temp')); g = PLAY.get('g')
+    if g and (name == g['name'] or now - g['last'] < 150 and not name):
+        if name: g['last'] = now; g['hot'] = max(g['hot'], hot)
+        return
+    if g:
+        PLAY.pop('g'); mins = (g['last'] - g['at']) / 60 + 0.5
+        if mins >= float(os.environ.get('T_PLAYED', 10)):
+            x = {'name': g['name'], 'at': int(g['at']), 'mins': round(mins), 'hot': g['hot']}
+            with lock: cfg['games'] = games()[-59:] + [x]; save()
+            if now - g['last'] < 600: news(f'You played {x["name"]} for {long(x["mins"])}.' + (f' Your graphics card got to {x["hot"]} degrees.' if x['hot'] else ''), 900)
+    if name: PLAY['g'] = {'name': name, 'at': now, 'last': now, 'hot': hot}
+def report():
+    g = PLAY.get('g'); return {'now': {'name': g['name'], 'mins': round((time.time() - g['at']) / 60), 'hot': g['hot']} if g else None, 'last': games()[-5:][::-1], 'today': sum(x['mins'] for x in games() if day_of(x['at']) == datetime.date.today()) + (round((time.time() - g['at']) / 60) if g else 0)}
+def day_of(at): return datetime.date.fromtimestamp(at)
+def more_ask(t):
+    """Songs, calls, storage, presets, auto quiet and game time."""
+    t = re.sub(r" (who|what)s ", r" \1 s ", t)
+    if re.search(r' (?:what|which|who)(?: s| is)?(?: this| the| that)? (?:song|track|tune|music)(?: is| s)?(?: this| that| it| playing| on| called)*(?: right now| now)? $| what s th(?:is|at) (?:song|track|tune)(?: called)? $| (?:what s|whats|what is) (?:this song|playing|this called)(?: right now| now)? $| who (?:sings|made|is singing|s singing) this(?: song)? $', t):
+        r = now_playing(); return {'say': (f'{r["title"]}' + (f' by {r["artist"]}' if r['artist'] else '') + ('.' if r.get('playing') else ', but it is paused.')) if r['title'] else 'Nothing is playing.', 'plain': True}
+    who = re.search(r' who(?: s| is| else is| all is)?(?: currently)? (?:talking|speaking)(?: (?:right now|now|on discord|in (?:the |my )?(?:call|vc)))* $', t)
+    if who or re.search(r' who(?: s| is| else is| all is)? (?:in|on) (?:my |the |our )?(?:discord )?(?:call|vc|voice|voice chat|voice channel)(?: right now| now)? $| (?:is )?(?:anyone|anybody) in (?:my |the )?(?:call|vc) $', t):
+        r = call()
+        if r['state'] != 'ok': return {'say': CALL.get(r['state'], CALL['problem']), 'plain': True}
+        o = [x['name'] for x in r['people'] if not x['you']]; k = [x['name'] for x in r['people'] if x['talking'] and not x['you']]
+        if not r['people']: return {'say': 'You are not in a call.', 'plain': True}
+        if who: return {'say': f'{listed(k)} {"is" if len(k) == 1 else "are"} talking.' if k else 'Nobody is talking right now.', 'plain': True}
+        return {'say': f'{listed(o)} {"is" if len(o) == 1 else "are"} in {r["room"] or "the call"} with you.' if o else f'Just you in {r["room"] or "the call"}.', 'plain': True}
+    if re.search(r' (?:what s|whats|what is|what|which|show me what s|show me whats) (?:taking|using|eating|filling|hogging)(?: up)?(?: all| most)?(?: of)?(?: the| my)? (?:space|storage|room|disk|drive|ssd|hard drive|disk space)(?: on my pc)? $| (?:biggest|largest) (?:games?|folders?|files|things|apps)(?: on my pc)? $| (?:free up|make|clear)(?: some| more)? (?:space|storage|room)(?: on my pc)? $| what (?:should|can|could) i (?:delete|uninstall)(?: to .*)? $', t):
+        r = storage({}); l = r.get('list') or []
+        if not l: return {'say': 'I am measuring your games and folders now. Ask me again in a minute or two.' if r.get('busy') else 'I could not find anything big.', 'plain': True}
+        return {'say': 'The biggest are ' + listed([f'{x["name"]}, {x["gb"]:g} gigabytes' for x in l[:4]]) + '. I can\'t delete anything, so that part is up to you.', 'plain': True}
+    if re.search(r' (?:game report|gaming report|last game report)(?: please)? $| how (?:long|much)(?: time)? (?:did i play|have i (?:been playing|played)|was i playing|was i on|have i been on)(?: (?:for|today|games?|it|that|this|last|my last game|[\w ]{2,30}))? $', t):
+        r = report(); g = r['now']; l = r['last'][0] if r['last'] else None; w = matching(re.sub(r'.* (?:play|playing|played|on) ', '', t.strip()) or '-', [{'name': x} for x in {x['name'] for x in games()} | ({g['name']} if g else set())]) if re.search(r' (?:play|playing|played|on) (?!today|for|it|that|this|games?|last|my) ?\w', t) else []
+        if w and ' today ' not in t:
+            n = w[0]['name']; m = sum(x['mins'] for x in games() if x['name'] == n and time.time() - x['at'] < 7 * 86400) + (g['mins'] if g and g['name'] == n else 0); return {'say': f'You played {n} for {long(m)} in the last 7 days.' if m else f'I have not seen you play {n} this week.', 'plain': True}
+        if ' today ' in t: return {'say': f'You have played for {long(r["today"])} today.' if r['today'] else 'I have not seen you play anything today.', 'plain': True}
+        if g: return {'say': f'You have been playing {g["name"]} for {long(g["mins"])}.' + (f' Your graphics card got to {g["hot"]} degrees.' if g['hot'] else ''), 'plain': True}
+        if l: return {'say': f'Last game: {l["name"]} for {long(l["mins"])}.' + (f' Your graphics card got to {l["hot"]} degrees.' if l['hot'] else ''), 'plain': True}
+        return {'say': 'No game reports yet. You get one after playing for 10 minutes or more.', 'plain': True}
+    q = r'(?:auto(?:matic)? ?quiet(?:ing)?|music ducking|ducking)'
+    if m := re.search(rf' (?:turn|switch) (on|off) {q} $| (?:turn|switch) {q} (on|off) $| {q} (on|off) $| (?:enable|disable) {q} $', t): return auto_quiet('on' in m.groups() or ' enable ' in t)
+    if re.search(r' (?:stop|don t|dont|quit) (?:turning|turn) (?:my |the )?music down when (?:people|someone|anyone|my friends|they) (?:talk|talks|speak|speaks|are talking|is talking) ', t): return auto_quiet(False)
+    if re.search(r' turn (?:my |the )?music down when(?:ever)? (?:people|someone|anyone|my friends|they) (?:talk|talks|speak|speaks|are talking|is talking) ', t): return auto_quiet(True)
+    kind = r'(?:sounds?|sound levels|sound preset|preset|levels|volumes|volume levels|mix)'
+    if m := re.match(LEAD + rf'(?:save|remember|keep) (?:this|these|it|that|my|the|current|all|{kind}|the current|my current| )+ as (?:my |the |a )?(.+?) $', t):
+        if re.search(rf' {kind} ', t): return save_preset(m[1])
+    if m := re.match(LEAD + rf'(?:forget|remove|delete) (?:my |the )?(.+?) {kind} $', t):
+        if m[1] in presets(): return drop_preset(m[1])
+    if m := re.match(LEAD + rf'(?:(?:use|set|switch|change|turn|put|go|give me|start|apply)(?: on| to| it to| me to| everything to)? )?(?:my |the )?(.+?) {kind}(?: on| please)* $', t):
+        if m[1] in presets(): return use_preset(m[1])
+        if m[1] in ('gaming', 'game', 'movie', 'music', 'night', 'quiet', 'stream', 'streaming', 'call'): return {'say': f'You have no {m[1]} sound yet. Set each app how you like it, then say "save this as {m[1]} sound".'}
 
 # ---- Things Jarvis says without being asked
 NEWS, OPTS = [], {'follow': True, 'speak': True, 'clip': 'auto', 'match': True}
@@ -1877,7 +1980,7 @@ def brand(text):
 
 # ---- Several jobs in one request, like "turn it down, open Siege and tell me the weather"
 GO = r"(?:open|launch|load|join|start|hop on|get on|play|watch)"
-CLAUSE = GO[:-1] + r"|put|find (?:my|the)|close|quit|exit|kill|shut|turn|set|volume|mute|unmute|pause|resume|skip|lock|sleep|restart|reboot|google|search|look up|remember|remind|type|make a|write|louder|quieter|stop|next song|what|whats|what's|who|how|is|are|do i|tell me)"
+CLAUSE = GO[:-1] + r"|put|find (?:my|the)|close|quit|exit|kill|shut|turn|set|volume|mute|unmute|pause|resume|skip|lock|sleep|restart|reboot|google|search|look up|remember|remind|type|make a|write|louder|quieter|stop|next song|what|whats|what's|who|how|is|are|do i|tell me|(?:use|switch to)(?: \w+){1,4} (?:sounds?|levels|preset)|undo|deafen|undeafen)"
 SPLIT = re.compile(r"(?:\s*[.;,!?]+\s*|\s+)(?:(?:and|then|also|plus|next|after that)\b[\s,]*)*(?:(?:please|can you|could you|just|also|now|i want you to)\b[\s,]*)*(?=" + CLAUSE + r"\b)", re.I)
 def chores(text):
     """Cut a request into separate jobs. Returns None if it is just one, or if it is safer to read it as a whole."""
@@ -1890,7 +1993,7 @@ def chores(text):
         if not re.search(r'[.;,!?]|\b(?:and|then|also|plus|next)\b', m[0], re.I):  # nothing between them, as speech is sometimes written
             if not re.match(r"(?:close|mute|unmute|pause|turn (?:it|the volume|the sound)|set the volume)\b", text[m.end():], re.I) or len(had.split()) < 2 or re.search(r"\b(?:to|you|please|and|then|me|the|a|my|force|just|also|now|i|want|did|last|of|for|with|called|like)$", had, re.I): continue
         parts.append(had); at = m.end()
-    parts.append(text[at:].strip(' ,.')); parts = [re.sub(r'^put on (?!the |my |it )', 'play ', x, flags=re.I) for x in parts if x]
+    parts.append(text[at:].strip(' ,.')); parts = [re.sub(r'^put on (?!the |my |it |[\w ]{2,24} (?:sound|levels|preset)$)', 'play ', x, flags=re.I) for x in parts if x]
     def strong(x):  # clearly a new job, even after a song title or something to remember
         m = re.match(rf'(?:{GO}|close|quit|exit|kill) (.+)$', x, re.I)
         if m: return bool(find(m[1])[0]) or bool(re.match(r'play ', x, re.I))
@@ -1924,7 +2027,7 @@ def do_chores(jobs, taught, home):
 def answer_to(text, taught=False):
     text = re.sub(r'^\W*(?:(?:hey|hi|ok|okay|yo) )?jarvis\b[,.!]*\s+(?=\w)', '', text, flags=re.I)
     if not re.match(r'\W*(?:type|write|make)\b', text, re.I): text = re.sub(r'\b(?:um+|uh+|erm+|hmm+)\b[,.]?\s*', '', text, flags=re.I) or text
-    text = re.sub(r'(^\W*|\b(?:and|then) |[,.] ?)put on (?!the |my |it\b)', r'\1play ', text, flags=re.I)
+    text = re.sub(r'(^\W*|\b(?:and|then) |[,.] ?)put on (?!the |my |it\b|[\w ]{2,24} (?:sound|levels|preset)\b)', r'\1play ', text, flags=re.I)
     # Speech often adds an ending, and "closed Discord" must never open it.
     text = re.sub(r'(^\W*|\b(?:and|then) |, ?)(open|close|play|launch|mute|pause)(?:s|d|ed)\b(?= \w)', r'\1\2', text, flags=re.I)
     m = re.match(r"\W*(?:ok |okay |hey )?(?:when|whenever|if) i say[,:]? [\"'\u201c]?(.+?)[\"'\u201d]?[,:]? (?:then |you should |please |i want you to )*((?:" + VERBS + r")\b.+)$", text.strip(), re.I)
@@ -2044,10 +2147,10 @@ def careful(t):
         return {'say': f'I can open or close {names(ids)[0]}, but not that. I did not do anything.'}
 DONE = r' (?:when|once|after|as soon as) (?!\d|an? (?:hour|minute)|half )(?:.{0,60} )?(?:done|finish(?:es|ed)?|completes?|completed|downloaded|installed|updated)(?: (?:downloading|updating|installing))? '
 
-def sound_apps():
+def sound_apps(r=None):
     """Apps that are using sound. Jarvis runs in Python, so that is what Windows calls him."""
     jar = any(x.get('jarvis') for x in phones()) and D() is devs[0]
-    return [{'id': str(a['name'])[:80], 'name': 'Jarvis' if jar and str(a['name']).lower() in ('python', 'pythonw') else re.sub(r'^Tom Clancy.s ', '', str(a['name'])[:60]), 'level': max(0, min(100, num(a.get('level')))), 'muted': bool(a.get('muted'))} for a in newer('sound', {'do': 'list'}).get('apps') or [] if isinstance(a, dict) and a.get('name')]
+    return [{'id': str(a['name'])[:80], 'name': 'Jarvis' if jar and str(a['name']).lower() in ('python', 'pythonw') else re.sub(r'^Tom Clancy.s ', '', str(a['name'])[:60]), 'level': max(0, min(100, num(a.get('level')))), 'muted': bool(a.get('muted'))} for a in (r or newer('sound', {'do': 'list'})).get('apps') or [] if isinstance(a, dict) and a.get('name')]
 def set_sound(b):
     """One app's volume, from the Control tab."""
     if D() is HERE: raise ValueError('That only works on Windows PCs.')
@@ -2058,13 +2161,23 @@ def set_sound(b):
         if not (l and l[-1]['kind'] == 'app' and l[-1]['name'] == i and time.time() - l[-1]['at'] < 6): did('app', name=i, label=a['name'], level=a['level'], muted=a['muted'])
         r = newer('sound', {'do': 'app', 'name': i, **({'mute': b['mute']} if isinstance(b.get('mute'), bool) else {'level': max(0, min(100, num(b.get('level'))))})})
         if r.get('error'): raise ValueError(r['error'])
-    return {'apps': sorted(sound_apps(), key=lambda x: x['name'].lower())}
+    r = newer('sound', {'do': 'list'}); return {'apps': sorted(sound_apps(r), key=lambda x: x['name'].lower()), 'quiet': bool(r.get('quiet')), 'presets': list(presets()) if mine() and D() is devs[0] else []}
 def own(p, b):
     """Health, closed apps, undo and Discord: your own phone and your own PC only."""
     if not mine() or D() is not devs[0]: raise ValueError('That only works for your own PC, from your own phone.')
     if p == '/api/discord': do_ = b.get('do'); return discord(do_ if do_ in ('mute', 'unmute', 'deafen', 'undeafen') else 'state')
     if p == '/api/undo': return reopen(str(b['name'])[:60]) if b.get('name') else undo()
     if p == '/api/closed': return {'closed': closed_list()}
+    if p == '/api/now': return now_playing(b)
+    if p == '/api/call': return call()
+    if p == '/api/storage': return storage(b)
+    if p == '/api/games': return report()
+    if p == '/api/preset':
+        n = str(b.get('name') or '')[:60]
+        if b.get('do') == 'save': return save_preset(n)
+        if b.get('do') == 'quiet': return auto_quiet(b.get('on') is True)
+        if n not in presets(): raise ValueError('There is no preset with that name.')
+        return drop_preset(n) if b.get('do') == 'drop' else use_preset(n)
     h = health(); return {**h, 'worries': [x[1] for x in worries(h)]}
 def app_sound(what, **k):
     got = matching(what, sound_apps())
@@ -2106,7 +2219,7 @@ def quick(t):
     now = datetime.datetime.now()
     if re.search(r' (?:what s|whats|what is|what|tell me) (?:the )?time(?: is it)?(?: now| right now)? $', t): return {'say': f'It is {now.strftime("%I:%M %p").lstrip("0").lower()}.'}
     if re.search(r' (?:what s|whats|what is|what|tell me) (?:the |today s |todays )?(?:date|day)(?: is it)?(?: today)? $', t): return {'say': f'It is {now.strftime("%A")} {now.day} {now.strftime("%B")}.'}
-    if D() is not HERE and online() and mine() and (r := undo_ask(t) or (D() is devs[0] and (discord_ask(t) or health_ask(t)) or None)): return r
+    if D() is not HERE and online() and mine() and (r := undo_ask(t) or (D() is devs[0] and (discord_ask(t) or more_ask(t) or health_ask(t)) or None)): return r
     if D() is not HERE and online() and (r := sounds(t)): return r
     done = r'(?:when|once|after|as soon as) (?:the |my |its |it s |it |all |everything |every |this |that |they |theyre |they re )*(?:game |steam |ubisoft |epic )?(?:(?:downloads?|updates?|installs?)(?: is| are| s| has| have)?(?: all)?(?: done| finish(?:es|ed)?| complete[sd]?| over)?|(?:is |are |has )?(?:done|finish(?:es|ed)?) (?:downloading|updating|installing))'
     if re.search(r' (don t|dont|do not|never|cancel) ', t) and re.search(' ' + done + ' ', t): arm(False); return {'say': f'OK, {D().name} will stay on after the downloads.'}
@@ -2438,7 +2551,7 @@ class H(http.server.BaseHTTPRequestHandler):
             elif p == '/api/task': r = (watch_for(str(b.get('text') or '')[:300]) or ask(str(b.get('text') or '')[:500])) if b.get('do') == 'watch' else task(b)
             elif p == '/api/memory': r = memory(b)
             elif p == '/api/sound': r = set_sound(b)
-            elif p in ('/api/health', '/api/closed', '/api/undo', '/api/discord'): r = own(p, b)
+            elif p in ('/api/health', '/api/closed', '/api/undo', '/api/discord', '/api/now', '/api/call', '/api/storage', '/api/games', '/api/preset'): r = own(p, b)
             elif p == '/api/theme':
                 i = str(b.get('id'))
                 if not re.fullmatch(r'[a-z]{1,20}', i): raise ValueError('Bad request')

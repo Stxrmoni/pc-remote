@@ -14,3 +14,6 @@ My PC info.txt
 log.txt
 __pycache__/
 *.zip
+discord-keys.txt
+quiet-levels.txt
+auto-quiet.txt
