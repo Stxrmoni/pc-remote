@@ -36,3 +36,10 @@ jobs:
             screen.png
             sides.png
           if-no-files-found: ignore
+  free-ai:
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tests/free-ai.sh

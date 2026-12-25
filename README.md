@@ -152,7 +152,17 @@ Say "remember that my maths test is on Friday", then ask "when is my maths test?
 
 ## A shared AI address
 
-Programs like [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) join several free AIs into one address. If you run one, add it under **More > AI control**. It's tried after Groq.
+Programs like [FreeLLMAPI](https://github.com/tashfeenahmed/freellmapi) join several free AIs into one address. It's tried after Groq. To set it up on the server, with Docker and its own Tailscale address:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Stxrmoni/pc-remote/main/server-pc/free-ai.sh -o free-ai.sh && bash free-ai.sh
+```
+
+1. Open the address it shows, make an account with the setup code, and add your free keys on the **Keys** page.
+2. Copy the key at the top of that page, which starts with `freellmapi-`.
+3. In PC Remote, open **More > AI control > Use a shared AI address**. The address is `http://localhost:3001/v1` and the model is `auto`.
+
+What you ask goes to whichever AI answers, and free plans may use it to improve their products. Take it away again with `bash free-ai.sh remove`.
 
 ## Updates
 
