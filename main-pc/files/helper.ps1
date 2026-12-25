@@ -682,6 +682,189 @@ function Use-Sound($b) {
   }
   @{ apps=@([PCR.Snd]::Apps() | Select-Object -First 40 | ForEach-Object { @{ name=$_.name; level=$_.level; muted=$_.muted } }); devices=@([PCR.Snd]::Devices() | ForEach-Object { @{ id=$_[0]; name=$_[1]; on=[bool]$_[2] } }) }
 }
+# ---- How the PC is doing. Reads only, and nothing is installed or changed.
+$PcCode = @'
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.InteropServices; using System.Text; using System.Threading;
+namespace PCR {
+  public class Use { public string name; public int pid; public double cpu; public long mem; }
+  public static class Pc {
+    [StructLayout(LayoutKind.Sequential)] class MS { public uint len = 64, load; public ulong total, avail, a, b, c, d, e; }
+    [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+    [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx([In, Out] MS m);
+    [DllImport("kernel32.dll")] public static extern ulong GetTickCount64();
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint a, bool b, uint pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, uint f, StringBuilder s, ref int n);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern int GetApplicationUserModelId(IntPtr h, ref int n, StringBuilder s);
+    public static int Cpu; public static List<Use> Top = new List<Use>();
+    static Dictionary<int, long> Times() { Dictionary<int, long> d = new Dictionary<int, long>(); foreach (Process p in Process.GetProcesses()) using (p) { try { d[p.Id] = p.TotalProcessorTime.Ticks; } catch { } } return d; }
+    // Two looks, a moment apart, to see what is busy right now.
+    public static void Look(int ms) {
+      long i0, k0, u0, i1, k1, u1; GetSystemTimes(out i0, out k0, out u0); Dictionary<int, long> a = Times(); long t0 = DateTime.UtcNow.Ticks; Thread.Sleep(ms); GetSystemTimes(out i1, out k1, out u1);
+      double all = (k1 - k0) + (u1 - u0); Cpu = all > 0 ? (int)Math.Round(100 * (1 - (i1 - i0) / all)) : 0; Dictionary<string, Use> by = new Dictionary<string, Use>(StringComparer.OrdinalIgnoreCase);
+      foreach (Process p in Process.GetProcesses()) using (p) { try { if (p.Id < 5) continue; long now = p.TotalProcessorTime.Ticks, was; Use u; string n = p.ProcessName; if (!by.TryGetValue(n, out u)) { u = new Use(); u.name = n; u.pid = p.Id; by[n] = u; } u.mem += p.WorkingSet64; if (a.TryGetValue(p.Id, out was)) u.cpu += now - was; } catch { } }
+      double span = (double)(DateTime.UtcNow.Ticks - t0) * Environment.ProcessorCount; List<Use> l = new List<Use>(by.Values); foreach (Use u in l) u.cpu = Math.Round(100 * u.cpu / span, 1); Top = l;
+    }
+    public static long[] Mem() { MS m = new MS(); GlobalMemoryStatusEx(m); return new long[] { m.load, (long)m.total, (long)m.avail }; }
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    public static int Front() { uint p; GetWindowThreadProcessId(GetForegroundWindow(), out p); return (int)p; }
+    static IntPtr Open(uint pid) { return OpenProcess(0x1000, false, pid); }
+    public static string Exe(uint pid) { IntPtr h = Open(pid); if (h == IntPtr.Zero) return ""; try { int n = 1024; StringBuilder s = new StringBuilder(n); return QueryFullProcessImageName(h, 0, s, ref n) ? s.ToString() : ""; } finally { CloseHandle(h); } }
+    public static string Aumid(uint pid) { IntPtr h = Open(pid); if (h == IntPtr.Zero) return ""; try { int n = 256; StringBuilder s = new StringBuilder(n); return GetApplicationUserModelId(h, ref n, s) == 0 ? s.ToString() : ""; } catch { return ""; } finally { CloseHandle(h); } }
+    // The graphics card's temperature, from the same place Task Manager gets it. Works for any make.
+    [StructLayout(LayoutKind.Sequential)] struct EA { public uint n; public IntPtr p; }
+    [StructLayout(LayoutKind.Sequential)] struct AI { public uint h; public uint lo; public int hi; public uint src; public int pres; }
+    [StructLayout(LayoutKind.Sequential)] struct QI { public uint h; public uint type; public IntPtr p; public uint size; }
+    [DllImport("gdi32.dll")] static extern int D3DKMTEnumAdapters2(ref EA e);
+    [DllImport("gdi32.dll")] static extern int D3DKMTQueryAdapterInfo(ref QI q);
+    [DllImport("gdi32.dll")] static extern int D3DKMTCloseAdapter(ref uint h);
+    public static string[] Gpu() {
+      string[] best = null; EA e = new EA(); if (D3DKMTEnumAdapters2(ref e) != 0 || e.n == 0 || e.n > 64) return null; int z = Marshal.SizeOf(typeof(AI)); e.p = Marshal.AllocHGlobal(z * (int)e.n); IntPtr buf = Marshal.AllocHGlobal(4096);
+      try {
+        if (D3DKMTEnumAdapters2(ref e) != 0) return null;
+        for (int i = 0; i < e.n; i++) {
+          AI a = (AI)Marshal.PtrToStructure(new IntPtr(e.p.ToInt64() + i * z), typeof(AI)); QI q = new QI(); q.h = a.h; q.p = buf; for (int k = 0; k < 4096; k += 8) Marshal.WriteInt64(buf, k, 0);
+          q.type = 62; q.size = 64; int t = D3DKMTQueryAdapterInfo(ref q) == 0 ? Marshal.ReadInt32(buf, 56) / 10 : 0; for (int k = 0; k < 4096; k += 8) Marshal.WriteInt64(buf, k, 0);
+          q.type = 8; q.size = 2080; string name = D3DKMTQueryAdapterInfo(ref q) == 0 ? Marshal.PtrToStringUni(buf, 259).Split('\0')[0] : ""; D3DKMTCloseAdapter(ref a.h);
+          if (t >= 10 && t <= 125 && (best == null || t > int.Parse(best[1]))) best = new string[] { name, t.ToString() };
+        }
+      } finally { Marshal.FreeHGlobal(e.p); Marshal.FreeHGlobal(buf); }
+      return best;
+    }
+  }
+}
+'@
+$script:HasPc = $null; $script:DiskAt = [datetime]::MinValue; $script:DiskBad = @(); $script:Labels = @{}; $script:GpuAt = [datetime]::MinValue; $script:GpuNow = $null
+function Test-Pc { if ($null -eq $script:HasPc) { try { Add-Type -TypeDefinition $PcCode; $script:HasPc = $true } catch { $script:HasPc = $false; Log "PC health not available: $_" } }; $script:HasPc }
+function Get-Label($u) {
+  if (-not $script:Labels.ContainsKey($u.name)) { $n = ''; try { $n = [Diagnostics.FileVersionInfo]::GetVersionInfo([PCR.Pc]::Exe([uint32]$u.pid)).FileDescription } catch {}; if (-not $n -or $n.Length -gt 40) { $n = $u.name }; if ($u.name -eq 'svchost') { $n = 'Windows' }; $script:Labels[$u.name] = $n.Trim() }
+  $script:Labels[$u.name]
+}
+function Get-Gpu {
+  if (((Get-Date) - $script:GpuAt).TotalSeconds -lt 4) { return $script:GpuNow }
+  $script:GpuAt = Get-Date; $script:GpuNow = $null; $smi = Join-Path $env:WINDIR 'System32\nvidia-smi.exe'; if ($env:PCREMOTE_SMI) { $smi = $env:PCREMOTE_SMI }
+  if (Test-Path $smi) {
+    try {
+      $i = New-Object Diagnostics.ProcessStartInfo $smi, '--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total --format=csv,noheader,nounits'; $i.UseShellExecute = $false; $i.CreateNoWindow = $true; $i.RedirectStandardOutput = $true
+      $p = [Diagnostics.Process]::Start($i); if ($p.WaitForExit(2500)) { $v = ($p.StandardOutput.ReadLine() -split ',').Trim(); if ($v.Count -ge 5 -and $v[1] -match '^\d+$') { $script:GpuNow = @{ name=($v[0] -replace '^NVIDIA (GeForce )?', ''); temp=[int]$v[1]; load=$(if ($v[2] -match '^\d+$') { [int]$v[2] } else { $null }); mem=$(if ($v[3] -match '^\d+$' -and [int]$v[4]) { [int](100 * [int]$v[3] / [int]$v[4]) } else { $null }) } } } else { $p.Kill() }
+    } catch {}
+  }
+  if (-not $script:GpuNow) { try { $g = [PCR.Pc]::Gpu(); if ($g) { $script:GpuNow = @{ name=($g[0] -replace '^(NVIDIA GeForce|AMD Radeon) ', ''); temp=[int]$g[1]; load=$null; mem=$null } } } catch {} }
+  $script:GpuNow
+}
+function Get-Health($b) {
+  if ($Test) { $f = Join-Path $Dir 'fake-health.json'; if (Test-Path $f) { return Get-Content $f -Raw | ConvertFrom-Json }; return @{ cpu=12; mem=41; mem_gb=32; gpu=@{ name='RTX 4060'; temp=52; load=8; mem=20 }; disks=@(@{ name='C:'; free=212; total=930 }, @{ name='D:'; free=640; total=1863 }); bad=@(); hours=5; cpu_top=@(@{ name='Google Chrome'; cpu=6.1 }, @{ name='Discord'; cpu=2.2 }); mem_top=@(@{ name='Google Chrome'; gb=3.1 }, @{ name='Discord'; gb=0.7 }) } }
+  if (-not (Test-Pc)) { throw 'That PC can''t show its health.' }
+  [PCR.Pc]::Look($(if ($b.quick) { 200 } else { 500 })); $m = [PCR.Pc]::Mem()
+  $d = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.IsReady -and $_.TotalSize -gt 20GB } | Select-Object -First 6 | ForEach-Object { @{ name=$_.Name.Substring(0, 2); free=[int]($_.AvailableFreeSpace / 1GB); total=[int]($_.TotalSize / 1GB) } })
+  if (((Get-Date) - $script:DiskAt).TotalHours -gt 6) { $script:DiskAt = Get-Date; try { $script:DiskBad = @(Get-CimInstance -Namespace root/Microsoft/Windows/Storage -ClassName MSFT_PhysicalDisk -OperationTimeoutSec 4 -ErrorAction Stop | Where-Object { $_.HealthStatus -in 1, 2 } | ForEach-Object { [string]$_.FriendlyName }) } catch { $script:DiskBad = @() } }
+  $skip = 'Idle','System','Registry','Memory Compression','vmmem','Secure System'; $t = @([PCR.Pc]::Top | Where-Object { $skip -notcontains $_.name })
+  @{ cpu=[PCR.Pc]::Cpu; mem=[int]$m[0]; mem_gb=[int][Math]::Round($m[1] / 1GB); gpu=(Get-Gpu); disks=$d; bad=@($script:DiskBad); hours=[int]([PCR.Pc]::GetTickCount64() / 3600000)
+    cpu_top=@($t | Sort-Object cpu -Descending | Where-Object { $_.cpu -ge 1 } | Select-Object -First 3 | ForEach-Object { @{ name=(Get-Label $_); cpu=$_.cpu } }); mem_top=@($t | Sort-Object mem -Descending | Select-Object -First 3 | ForEach-Object { @{ name=(Get-Label $_); gb=[Math]::Round($_.mem / 1GB, 1) } }) }
+}
+# ---- Undo: remember which apps closed, however they were closed, so they can be opened again. Kept in memory only.
+$script:Closed = New-Object Collections.ArrayList; $script:Seen = @{}; $script:SeenAt = [datetime]::MinValue
+$NotAgain = '(?i)(unins|setup|install|update|crash|report|helper|consent|credential|splash)|^(explorer|ApplicationFrameHost|cmd|powershell|powershell_ise|pwsh|WindowsTerminal|OpenConsole|conhost|wsl|regedit|mmc|Taskmgr|python|pythonw|rundll32|msiexec|dllhost|javaw?)$'
+function Add-Closed($x) { foreach ($o in @($script:Closed)) { if ($o.name -eq $x.name) { $script:Closed.Remove($o) } }; [void]$script:Closed.Add($x); while ($script:Closed.Count -gt 12) { $script:Closed.RemoveAt(0) } }
+function Watch-Closed {
+  if ($Test -or -not $script:HasWnd -or ((Get-Date) - $script:SeenAt).TotalSeconds -lt 3) { return }; $script:SeenAt = Get-Date; if (-not (Test-Pc)) { return }
+  $now = @{}
+  foreach ($w in [PCR.Wnd]::All()) {
+    $id = [int]$w.Pid; if ($now.ContainsKey($id)) { continue }
+    if (-not $script:Seen.ContainsKey($id)) { $exe = [PCR.Pc]::Exe([uint32]$id); $n = [IO.Path]::GetFileNameWithoutExtension($exe); $l = ''; if ($exe -and $n -notmatch $NotAgain -and $NotApps -notcontains $n) { try { $l = "$([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileDescription)".Trim() } catch {}; if (-not $l -or $l.Length -gt 60) { $l = $n } }; $script:Seen[$id] = @{ exe=$exe; name=$l; aumid=$(if ($exe -like '*\WindowsApps\*') { [PCR.Pc]::Aumid([uint32]$id) } else { '' }); at=Get-Date } }
+    $now[$id] = $true
+  }
+  foreach ($id in @($script:Seen.Keys)) {
+    if ($now.ContainsKey($id)) { continue }; $x = $script:Seen[$id]; $script:Seen.Remove($id)
+    if (-not $x.name -or ((Get-Date) - $x.at).TotalSeconds -lt 12 -or @($script:Seen.Values | Where-Object { $_.exe -eq $x.exe }).Count) { continue }
+    Add-Closed @{ name=$x.name; exe=$x.exe; aumid=$x.aumid; at=Get-Date }
+  }
+}
+function Use-Reopen($b) {
+  $l = @($script:Closed | Where-Object { ((Get-Date) - $_.at).TotalHours -lt 12 }); [Array]::Reverse($l)
+  if ($b.do -notin 'open','drop') { return @{ closed=@($l | ForEach-Object { @{ name=$_.name; ago=[int]((Get-Date) - $_.at).TotalSeconds } }); up=@($script:Seen.Values | Where-Object { $_.name } | ForEach-Object { @{ name=$_.name; ago=[int]((Get-Date) - $_.at).TotalSeconds } }) } }
+  $x = $l | Where-Object { $_.name -ceq [string]$b.name } | Select-Object -First 1; if ($b.do -eq 'drop') { if ($x) { $script:Closed.Remove($x) }; return @{ ok=$true } }; if (-not $x) { throw 'That is not one of the apps that closed.' }
+  if ($Test) { Log "TEST reopen $($x.name)" }
+  elseif ($x.aumid) { Start-Process explorer.exe ('"shell:AppsFolder\' + $x.aumid + '"') }
+  else { if (-not (Test-Path -LiteralPath $x.exe)) { throw 'That app is not there any more.' }; Start-Process -FilePath $x.exe -WorkingDirectory ([IO.Path]::GetDirectoryName($x.exe)) }
+  $script:Closed.Remove($x); Log "reopened $($x.name)"; @{ ok=$true; name=$x.name }
+}
+# ---- Discord's own Mute and Deafen buttons, pressed without bringing Discord to the front.
+$DcCode = @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text; using System.Threading; using System.Windows.Automation;
+namespace PCR {
+  public static class Dc {
+    delegate bool CB(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] static extern bool EnumWindows(CB c, IntPtr l);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    static AutomationElement Find(List<IntPtr> wins, string what, ref IntPtr at) {
+      OrCondition names = new OrCondition(new PropertyCondition(AutomationElement.NameProperty, what), new PropertyCondition(AutomationElement.NameProperty, "Un" + what.ToLower()));
+      foreach (IntPtr h in wins) { try { AutomationElement r = AutomationElement.FromHandle(h); foreach (AutomationElement e in r.FindAll(TreeScope.Descendants, new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button), names))) { object p; if (e.Current.IsEnabled && (e.TryGetCurrentPattern(TogglePattern.Pattern, out p) || e.TryGetCurrentPattern(InvokePattern.Pattern, out p))) { at = h; return e; } } } catch { } }
+      return null;
+    }
+    static int On(AutomationElement e) { object p; if (e.TryGetCurrentPattern(TogglePattern.Pattern, out p)) return ((TogglePattern)p).Current.ToggleState == ToggleState.On ? 1 : 0; return e.Current.Name.StartsWith("Un") ? 1 : 0; }
+    static void Push(AutomationElement e) { object p; if (e.TryGetCurrentPattern(TogglePattern.Pattern, out p)) ((TogglePattern)p).Toggle(); else ((InvokePattern)e.GetCurrentPattern(InvokePattern.Pattern)).Invoke(); }
+    [StructLayout(LayoutKind.Sequential)] struct PT { public int x, y; }
+    [StructLayout(LayoutKind.Sequential)] struct RC { public int l, t, r, b; }
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RC r);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(PT p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+    // While Discord is minimised or behind a game its buttons still work, but Windows keeps showing how they looked before, or
+    // one press late. So after pressing one then, keep count here and don't believe what Windows says until Discord is on screen again.
+    static readonly object own1 = new object(); static bool m1, d1, drift; static IntPtr win; static DateTime since = DateTime.MaxValue;
+    static bool Shown(IntPtr h) {
+      RC r; if (h == IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h) || !GetWindowRect(h, out r)) return false;
+      for (int i = 1; i < 6; i++) for (int k = 1; k < 6; k++) { PT p; p.x = r.l + (r.r - r.l) * i / 6; p.y = r.t + (r.b - r.t) * k / 6; IntPtr w = WindowFromPoint(p); if (w != IntPtr.Zero && GetAncestor(w, 2) == h) return true; }
+      return false;
+    }
+    public static void Seen() { if (!drift) return; if (!Shown(win)) since = DateTime.MaxValue; else if (since == DateTime.MaxValue) since = DateTime.UtcNow; else if ((DateTime.UtcNow - since).TotalSeconds > 1) drift = false; }
+    static void Look(AutomationElement m, AutomationElement d) { if (drift) return; bool a = On(m) == 1; d1 = d != null && On(d) == 1; if (!d1) m1 = a; else if (!a) m1 = false; }
+    // want: 1 on, 0 off, 2 the other way round, -1 only look. Gives back mute, deafen (1, 0, or -1 for can't tell) and 1 if that was read off the screen.
+    public static int[] Go(uint[] pids, string what, int want, int ms) {
+      int[] r = { -1, -1, 0 }; Thread t = new Thread(delegate() { lock (own1) {
+        try {
+          HashSet<uint> own = new HashSet<uint>(pids); List<IntPtr> wins = new List<IntPtr>(); EnumWindows(delegate(IntPtr h, IntPtr l) { uint p; GetWindowThreadProcessId(h, out p); if (own.Contains(p)) { StringBuilder s = new StringBuilder(80); GetClassName(h, s, 80); if (s.ToString().StartsWith("Chrome_WidgetWin")) wins.Add(h); } return true; }, IntPtr.Zero);
+          IntPtr at = IntPtr.Zero; AutomationElement m = null; for (int i = 0; i < 6 && m == null; i++) { if (i > 0) Thread.Sleep(500); m = Find(wins, "Mute", ref at); } if (m == null) return;
+          if (at != win) { win = at; drift = false; m1 = d1 = false; } Seen(); AutomationElement d = Find(wins, "Deafen", ref at); Look(m, d);
+          if (want >= 0) {
+            bool deaf = what == "deafen"; AutomationElement x = deaf ? d : m; if (x == null) return; bool on = deaf ? d1 : m1 || d1;
+            if (want == 2 || on != (want == 1)) {
+              // Turning your mic on while deafened also undeafens you, the same as in Discord.
+              bool m2 = m1, d2 = d1; if (deaf) d2 = !d1; else if (on) m2 = d2 = false; else m2 = true;
+              Push(x); bool ok = false; if (Shown(win)) for (int i = 0; i < 5 && !ok; i++) { Thread.Sleep(150); m = Find(wins, "Mute", ref at) ?? m; d = Find(wins, "Deafen", ref at) ?? d; ok = (On(m) == 1) == (m2 || d2) && (d == null || (On(d) == 1) == d2); }
+              m1 = m2; d1 = d2; if (!ok) { drift = true; since = DateTime.MaxValue; }
+            }
+          }
+          r[0] = m1 || d1 ? 1 : 0; r[1] = d == null ? -1 : d1 ? 1 : 0; r[2] = drift ? 0 : 1;
+        } catch { }
+      } }); t.IsBackground = true; t.Start(); t.Join(ms); return r;
+    }
+  }
+}
+'@
+$script:DcReady = $false
+function Get-DiscordPids { @(Get-Process -Name $(if ($env:PCREMOTE_DISCORD) { $env:PCREMOTE_DISCORD } else { 'Discord','DiscordPTB','DiscordCanary' }) -ErrorAction SilentlyContinue | ForEach-Object { [uint32]$_.Id }) }
+function Add-Dc { if (-not $script:DcReady) { Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase; Add-Type -TypeDefinition $DcCode -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase, System.Core; $script:DcReady = $true } }
+# Windows only shares Discord's buttons once they have been looked at while Discord is on screen. So have a quick look while you are using it, and they still work after it is minimised or behind a game.
+$script:DcAt = $script:DcLook = [datetime]::MinValue
+function Watch-Discord {
+  if ($Test -or -not $script:HasPc) { return }; if ($script:DcReady) { [PCR.Dc]::Seen() }; if (((Get-Date) - $script:DcAt).TotalSeconds -lt 8 -or ((Get-Date) - $script:DcLook).TotalSeconds -lt 1.5) { return }; $script:DcLook = Get-Date
+  $n = try { (Get-Process -Id ([PCR.Pc]::Front()) -ErrorAction Stop).ProcessName } catch { '' }; if ($n -notin $(if ($env:PCREMOTE_DISCORD) { $env:PCREMOTE_DISCORD } else { 'Discord','DiscordPTB','DiscordCanary' })) { return }
+  $script:DcAt = Get-Date; try { Add-Dc; [void][PCR.Dc]::Go([uint32[]](Get-DiscordPids), 'mute', -1, 0) } catch { Log "discord: $_"; $script:DcAt = (Get-Date).AddYears(1) }
+}
+function Use-Discord($b) {
+  $do = [string]$b.do; $what = $(if ($do -match 'deafen') { 'deafen' } else { 'mute' }); $want = $(switch -regex ($do) { '^(mute|deafen)$' { 1 } '^un' { 0 } '^flip' { 2 } default { -1 } })
+  if ($Test) {
+    if (Test-Path (Join-Path $Dir 'no-discord.txt')) { return @{ open=$false } }; if (-not $script:TestDc) { $script:TestDc = @{ mute=$false; deafen=$false } }
+    if ($want -ge 0) { $script:TestDc[$what] = $(if ($want -eq 2) { -not $script:TestDc[$what] } else { [bool]$want }); Log "TEST discord $what $($script:TestDc[$what])" }; return @{ open=$true; found=$true; sure=(-not (Test-Path (Join-Path $Dir 'unsure.txt'))); mute=$script:TestDc.mute; deafen=$script:TestDc.deafen }
+  }
+  $p = Get-DiscordPids; if (-not $p.Count) { return @{ open=$false } }; Add-Dc
+  $r = [PCR.Dc]::Go([uint32[]]$p, $what, $want, $(if ($want -ge 0) { 8000 } else { 4500 })); @{ open=$true; found=($r[0] -ge 0); mute=($r[0] -eq 1); deafen=($r[1] -eq 1); sure=($r[2] -eq 1) }
+}
 $Clips = @{ gamebar=@(0x5B,0x12,0x47); nvidia=@(0x12,0x79); amd=@(0x11,0x10,0x53); medal=@(,0x77); discord=@(0x12,0x43) }  # Win+Alt+G, Alt+F10, Ctrl+Shift+S, F8, Alt+C
 function Save-Clip([string]$how) {
   if (-not $Clips.ContainsKey($how)) {
@@ -783,7 +966,7 @@ function Close-App([string]$id, [bool]$force) {
     # stubborn apps stay open and tray apps hide, so both can be tested
     $f = Join-Path $Dir 'fake-running.txt'; $keep = @(Get-Content $f | Where-Object { ($_ -split '\|')[0] -ne $id })
     if (-not $force -and $id -eq 'stubborn') { return @{ ok=$true; name=$a.name } }
-    if (-not $force -and $id -eq 'discord') { $keep += 'discord|Discord|1' }
+    if (-not $force -and $id -eq 'discord') { $keep += 'discord|Discord|1' } else { Add-Closed @{ name=$a.name; exe=''; aumid=''; at=Get-Date } }
     Set-Content $f $keep; return @{ ok=$true; name=$a.name }
   }
   if (-not $force) {
@@ -1246,6 +1429,10 @@ function Handle($client) {
     try { Send-Json $s 200 (Open-Site ([string]$body.url) ([string]$body.how)) } catch { Log "site: $_"; Send-Json $s 400 @{ error='That PC could not open that site.' } }
     return
   }
+  if ($method -eq 'POST' -and $path -in '/api/health','/api/reopen','/api/discord') {
+    try { Send-Json $s 200 $(switch ($path) { '/api/health' { Get-Health $body } '/api/reopen' { Use-Reopen $body } default { Use-Discord $body } }) } catch { $m = [string]$_.Exception.Message; Log "${path}: $m"; Send-Json $s 400 @{ error=$(if ($m -match '^That ') { $m } else { 'That did not work on the PC.' }) } }
+    return
+  }
   if ($method -eq 'POST' -and $path -eq '/api/sound') {
     try { Send-Json $s 200 (Use-Sound $body) } catch { $m = [string]$_.Exception.Message; Log "sound: $m"; Send-Json $s 400 @{ error=$(if ($m -match '^(That|Those|Windows)') { $m } else { 'That PC could not change the sound.' }) } }
     return
@@ -1333,7 +1520,7 @@ while ($true) {
       } elseif (((Get-Date) - $w.T).TotalSeconds -gt 10) { $waiting.Remove($w); $w.C.Close() }
     }
     if (-not $Test) { [PCR.In]::LetGo() }
-    Run-Tray; Run-Restart; Run-Night; Run-Pending; Watch-Downloads; Watch-Games; Watch-Jarvis; Watch-Site
+    Run-Tray; Run-Restart; Run-Night; Run-Pending; Watch-Downloads; Watch-Games; Watch-Jarvis; Watch-Site; Watch-Closed; Watch-Discord
   } catch { Log "loop error: $_" }
   Start-Sleep -Milliseconds $(if (((Get-Date) - $script:LastInput).TotalSeconds -lt 3) { 5 } else { 60 })
 }

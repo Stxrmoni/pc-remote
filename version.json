@@ -1,29 +1,31 @@
 {
- "version": 20,
+ "version": 21,
  "notes": [
-  "Jarvis has a new look: a panel slides down from the top, with a row of ticks that move with your voice",
-  "Long answers now fit on two lines",
-  "27 more themes under More, in the More tab, including Ocean, Galaxy, Neon, Sunset and Halloween. Light, Dark and Match phone stay up front"
+  "PC health on the Control tab: graphics card temperature, processor, memory and free storage. You get a warning if something is wrong",
+  "Mute me and Deafen me buttons for Discord, or just say it. It works while Discord is minimised or behind a game",
+  "Undo: say 'undo that', or reopen an app from Closed lately in What's open, even one you closed by hand",
+  "Every app that is making sound has its own volume bar and mute button",
+  "Jarvis's panel now matches the theme on your phone"
  ],
  "main": {
-  "helper.ps1": "f69f2d44eac7a1da3e698c97053a02bac171f4017091ac4b73cda04a0fc02fa7",
-  "page.html": "7d20a48791553fccf38687ef1fa04d563279f1b24ee834bba03115f4a1c536a6",
+  "helper.ps1": "7af1d98b4bf4b6e51a8cfb27430265c6434c09ee69ae67e06c4071096003e5d5",
+  "page.html": "9c887de2c52c69c5381f2d668e8ac4665af6e7e779d291ddecbc3594722e6597",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
   "addapps.ps1": "d6d91cd94aa2bb9256e0ffa1b14519060c1f9eaff6682bdd268f6301f237f752",
   "games.ps1": "61d87b139208c30e5a9e95efb8aa35a481f5567d5415657a55d6da734b386913",
   "pair.ps1": "25413361a1001a32329f6327479c892bfba25b0582a0febb13f7d7a1056159a1",
   "pair-template.html": "7edcb06b94adc53ae34e459d44dd12a54bb155969880e65e3a2b66167ee0bea4",
   "pin.ps1": "23c6f15874737ece7b8ae9dee3c45062ff6197764e2f2bb472b30a549150951c",
-  "version.txt": "5378796307535df3ec8d8b15a2e2dc5641419c3d3060cfe32238c0fa973f7aa3"
+  "version.txt": "6e2ae11dad0616f66bbb2b6e6556f580bb987fd911d7132aa6bee2bfc7cc7b52"
  },
  "server": {
-  "server.py": "7af7657a03c9801a4d1800b1e5d69b816f5f86018206bdd7095542b35f9361a2",
-  "page.html": "7d20a48791553fccf38687ef1fa04d563279f1b24ee834bba03115f4a1c536a6",
+  "server.py": "a855dd70176dc77cb0338fcd4722be795440443543cfba13480d7175ba5a9ce4",
+  "page.html": "9c887de2c52c69c5381f2d668e8ac4665af6e7e779d291ddecbc3594722e6597",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
-  "version.txt": "5378796307535df3ec8d8b15a2e2dc5641419c3d3060cfe32238c0fa973f7aa3"
+  "version.txt": "6e2ae11dad0616f66bbb2b6e6556f580bb987fd911d7132aa6bee2bfc7cc7b52"
  },
  "extra": {
-  "jarvis.py": "7a2601c656d946d1ca453d748b250ffe1477385b81ca0e6fbac4371b2767b458",
+  "jarvis.py": "dee48073c7785a9adba990a7be5c5c27f39d7fce7284a1b1a59f885c7191ec05",
   "jarvis-setup.ps1": "ee2474a82914a4fbe6fb9ceeca47329ec0c0c96812924e62efc0262a5161d63d",
   "jarvis-requirements.txt": "9f6389a34b62267dbee0f57da91bda55f8e102e3d1aca5c098655960eee51013"
  }

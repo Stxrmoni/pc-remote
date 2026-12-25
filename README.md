@@ -18,7 +18,10 @@ Control a Windows PC from your phone: open apps, change the volume, use a trackp
 
 - Open one app or a group of apps with one tap
 - Start Steam, Ubisoft and Epic games directly, and jump to a Discord channel
-- Volume slider, mute and play/pause
+- Volume dial, mute, play/pause, and a separate volume for each app making sound
+- Mute or deafen yourself on Discord without opening it. It presses Discord's own buttons
+- Undo: "undo that" puts back a volume, a speaker or an app, and What's open lists apps that closed lately
+- PC health: graphics card temperature, processor, memory and free storage, with a warning if something is wrong. Windows doesn't share the processor's temperature
 - Trackpad and keyboard, protected by a PIN
 - Lock, sleep, restart and shut down
 - See what's open and close one app
@@ -163,7 +166,7 @@ These rules are checked on the PC itself, so nothing the AI or a web page says c
 
 The names of the buttons and the words on the window go to Groq, and never to a backup or a shared AI address. Groq's free plan covers about 300 steps a day. Lines that look like passwords or card numbers are left out first. He goes by the names of buttons, so games and other apps that draw their own won't work, and a button with a misleading name could still fool him.
 
-After an answer he keeps listening for about 5 seconds, so you can carry on without his name. He also speaks up when a download or 3D print finishes, or someone joins your Minecraft server. Both can be turned off under **More > Jarvis**.
+After an answer he keeps listening for about 5 seconds, so you can carry on without his name. His panel wears the same colours as your phone's theme (you can turn that off). He also speaks up when a download or 3D print finishes, or someone joins your Minecraft server. Both can be turned off under **More > Jarvis**.
 
 ## Memory
 

@@ -98,10 +98,21 @@ try {
     Check "browser, $($c[0])" (($r.say -eq 'Typed it.') -eq $c[2] -and (-not $c[2] -or $ti -match 'Typed')) "$($r.say)$($r.error) [$ti]"; Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1 }
   $r = Smart @{ do='page'; name='sound' }; Check 'opens a settings page' ($r.say -match 'sound') "$($r.say)$($r.error)"
   $r = Smart @{ do='delete'; name=$keep }; Check 'has no delete' ([bool]$r.error -and (Test-Path $keep)) $r.error
+  # How the PC is doing, and opening something again after it closed by hand.
+  function Ask($p, $b) { try { (Invoke-WebRequest "http://127.0.0.1:8765/api/$p" -Method Post -Headers @{ 'X-Key'=$key } -Body (ConvertTo-Json $b -Compress) -UseBasicParsing -TimeoutSec 30).Content | ConvertFrom-Json } catch { if ($_.ErrorDetails.Message) { $_.ErrorDetails.Message | ConvertFrom-Json } else { @{ error="$_" } } } }
+  $t = Get-Date; $h = Ask 'health' @{}; $ms = ((Get-Date) - $t).TotalMilliseconds; $t = Get-Date; $h = Ask 'health' @{ quick=$true }; Write-Host ("health: {0} | first {1:n0} ms, then {2:n0} ms" -f ($h | ConvertTo-Json -Compress -Depth 5), $ms, ((Get-Date) - $t).TotalMilliseconds)
+  $real = [int]((Get-PSDrive C).Free / 1GB); $m = Get-CimInstance Win32_OperatingSystem; $used = 100 * (1 - $m.FreePhysicalMemory / $m.TotalVisibleMemorySize)
+  Check 'health: storage is right' ([Math]::Abs(@($h.disks | Where-Object { $_.name -eq 'C:' })[0].free - $real) -le 1) $real; Check 'health: memory is right' ([Math]::Abs($h.mem - $used) -le 6) $used; Check 'health: processor makes sense' ($h.cpu -ge 0 -and $h.cpu -le 100); Check 'health: names what uses memory' (@($h.mem_top).Count -eq 3)
+  $busy = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile -Command "while(1){}"'; Start-Sleep 2; $h = Ask 'health' @{}; Stop-Process -Id $busy.Id -Force; Check 'health: finds what is busy' (@($h.cpu_top | Where-Object { $_.name -match 'PowerShell' }).Count -eq 1) ($h.cpu_top | ConvertTo-Json -Compress)
+  $n = Start-Process charmap.exe -PassThru; Start-Sleep 20; $r = Ask 'reopen' @{}; Check 'undo: sees it open' (@($r.up | Where-Object { $_.name -match 'Character Map' }).Count -eq 1) ($r | ConvertTo-Json -Compress -Depth 4)
+  Stop-Process -Name charmap -Force; Start-Sleep 7; $r = Ask 'reopen' @{}; $c = @($r.closed | Where-Object { $_.name -match 'Character Map' }); Check 'undo: remembers it closed' ($c.Count -eq 1) ($r | ConvertTo-Json -Compress -Depth 4)
+  $r = Ask 'reopen' @{ do='open'; name='C:\Windows\System32\cmd.exe' }; Check 'undo: only from the list' $r.error $r.error
+  if ($c) { $r = Ask 'reopen' @{ do='open'; name=$c[0].name }; Start-Sleep 3; Check 'undo: opens it again' ($r.ok -and (Get-Process charmap -ErrorAction SilentlyContinue)) ($r | ConvertTo-Json -Compress); Check 'undo: and forgets it' (@((Ask 'reopen' @{}).closed | Where-Object { $_.name -match 'Character Map' }).Count -eq 0) }
+  Stop-Process -Name charmap -Force -ErrorAction SilentlyContinue; $r = Ask 'discord' @{ do='mute' }; Check 'discord: says it is not open' ($r.open -eq $false)
   # Rubbish requests must be refused without upsetting anything.
   $odd = @('{', '[]', '"x"', 'null', '{"apps":{"a":1}}', '{"apps":[null,5,{"x":1}]}', '{"level":"abc"}', '{"groups":"x"}', '{"token":[1],"ev":7}', '{"action":["shutdown"]}', '{"action":{"a":"restart"}}', '{"url":null}', '{"id":[1,2]}')
   $worst = 0
-  foreach ($q in 'launch','action','volume','groups','unlock','input','play','screen','icon','pair','updatecheck','open','close','send','do') { foreach ($o in $odd) {
+  foreach ($q in 'launch','action','volume','groups','unlock','input','play','screen','icon','pair','updatecheck','open','close','send','do','health','reopen','discord') { foreach ($o in $odd) {
     if ($q -eq 'action' -and $o -match 'shutdown|restart') { continue }
     try { $null = Invoke-WebRequest "http://127.0.0.1:8765/api/$q" -Method Post -Headers @{ 'X-Key'=$key } -Body $o -UseBasicParsing -TimeoutSec 15 } catch { if (-not $_.Exception.Response) { $worst++; Write-Host "no answer: $q $o" } } } }
   Check 'odd requests all get an answer' ($worst -eq 0) "$worst without"

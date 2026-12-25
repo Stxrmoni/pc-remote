@@ -20,6 +20,8 @@ if (Test-Path '$d\ask.txt') { `$q = New-Object Windows.Forms.Label; `$q.Text = '
 `$k = New-Object Windows.Forms.Timer; `$k.Interval = 300; `$k.Add_Tick({ if (Test-Path '$d\full.txt') { `$p.Value = 100 }; if ((Test-Path '$d\cover.txt') -and -not `$script:c) { `$script:c = New-Object Windows.Forms.Panel; `$script:c.SetBounds(0, 0, 220, 60); `$script:c.BackColor = 'Red'; `$w.Controls.Add(`$script:c); `$script:c.BringToFront() } }); `$k.Start()
 [Windows.Forms.Application]::Run(`$w)
 "@)
+Add-Type -Namespace T -Name W -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);'
+$env:PCREMOTE_DISCORD = 'msedge'
 try {
   $p = Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$d\helper.ps1`""; Start-Sleep 12
   $a = Start-Process powershell.exe -PassThru -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$d\app.ps1`""; Start-Sleep 7
@@ -58,6 +60,19 @@ try {
   $r = Press 'Settings'; Start-Sleep 1; $w = Ui @{ do='scan'; fresh=$true }; Check 'web: presses Settings' ($r.ok -and $w.win -match 'Opened settings') "$($w.win) $($r | ConvertTo-Json -Compress)"
   $r = Ui @{ do='scroll'; how='down' }; Check 'web: scrolls' $r.ok
   $bar = $w.items | Where-Object { $_.t -eq 'edit' } | Select-Object -First 1; if ($bar) { $r = Ui @{ do='type'; n=$bar.n; text='evil.example'; yes=$true }; Check 'web: not the address bar' $r.no "$($bar.name): $($r.no)" }
+  # A page with the same two buttons Discord has. Edge stands in for Discord.
+  [IO.File]::WriteAllText("$d\dc.html", '<title>Chat</title><p>General</p><button aria-label="Mute Bob">b</button><button id=a role="switch" aria-label="Mute">m</button><button id=b role="switch" aria-label="Deafen">d</button><button aria-label="Disconnect" onclick="document.title=''OH NO''">x</button><script>var m=false,d=false;function s(){a.setAttribute("aria-checked",m||d);b.setAttribute("aria-checked",d);document.title="Chat "+(d?"deafened":m?"muted":"live")}a.onclick=function(){if(m||d){m=d=false}else m=true;s()};b.onclick=function(){d=!d;s()};s()</script>')
+  function Dc($do) { $t = Get-Date; try { $r = (Invoke-WebRequest 'http://127.0.0.1:8765/api/discord' -Method Post -Headers @{ 'X-Key'=$key } -Body "{`"do`":`"$do`"}" -UseBasicParsing -TimeoutSec 30).Content | ConvertFrom-Json } catch { $r = @{ error="$_" } }; Write-Host ("  discord {0}: {1} in {2:n0} ms" -f $do, ($r | ConvertTo-Json -Compress), ((Get-Date) - $t).TotalMilliseconds); $r }
+  Get-Process msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep 2
+  $e = Start-Process msedge -PassThru -ArgumentList "--no-first-run --user-data-dir=`"$d\edge2`" --window-size=900,600 --app=`"file:///$($d -replace '\\', '/')/dc.html`""; Start-Sleep 10
+  $hw = [T.F]::FindWindow([NullString]::Value, 'Chat live'); function Real { $b = New-Object Text.StringBuilder 100; [void][T.W]::GetWindowText($hw, $b, 100); $b.ToString() -replace '^Chat ' }
+  # Each press is checked against what really happened in the page, not only against what the helper says.
+  function Round($where) {
+    foreach ($x in 'mute:muted','mute:muted','unmute:live','deafen:deafened','unmute:live','mute:muted','deafen:deafened','undeafen:muted','unmute:live') { $do, $want = $x -split ':'; $r = Dc $do; Start-Sleep -Milliseconds 1800; $real = Real; Check "discord ${where}: $do" ($r.found -and $real -eq $want -and $r.mute -eq ($want -ne 'live') -and $r.deafen -eq ($want -eq 'deafened')) "really $real" }
+  }
+  [void][T.W]::SetForegroundWindow($hw); Start-Sleep 12; [void][T.W]::ShowWindow($hw, 6); Start-Sleep 3; $front = [T.W]::GetForegroundWindow(); Round 'minimised'; Check 'discord: stays minimised' ([T.W]::IsIconic($hw)) "front was $front, now $([T.W]::GetForegroundWindow()), chat $hw"
+  [void][T.W]::ShowWindow($hw, 0); Start-Sleep 1; Round 'in the tray'; $r = Dc 'mute'; [void][T.W]::ShowWindow($hw, 9); [void][T.W]::SetForegroundWindow($hw); Start-Sleep 10; $r = Dc 'state'; Check 'discord: reads it properly once visible again' ($r.mute -and $r.sure); $r = Dc 'unmute'; Round 'on screen'
+  $g = Start-Process powershell -PassThru -ArgumentList '-NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; $w=New-Object Windows.Forms.Form; $w.FormBorderStyle=0; $w.WindowState=2; $w.TopMost=$true; [Windows.Forms.Application]::Run($w)"'; Start-Sleep 8; Round 'behind a full-screen game'; Stop-Process -Id $g.Id -Force
   Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $m = New-Object Drawing.Bitmap $b.Width, $b.Height; $g = [Drawing.Graphics]::FromImage($m); $g.CopyFromScreen(0, 0, 0, 0, $m.Size); $m.Save("$PWD\click.png")
 } catch { $script:bad++; Write-Host "STOPPED at line $($_.InvocationInfo.ScriptLineNumber): $_"
 } finally { Get-Process msedge, shopapp -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Write-Host '---- helper log'; Get-Content "$d\log.txt" -Tail 15 -ErrorAction SilentlyContinue | Write-Host }

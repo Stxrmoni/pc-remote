@@ -281,6 +281,7 @@ class Orb:
     def style(self): self.u.SetWindowLongW(self.h, -20, self.u.GetWindowLongW(self.h, -20) | 0x08000000 | 0x80 | 0x20 | 0x80000)  # never focus, no taskbar button, clicks go through
     def show(self, mode, text=''): self.mode, self.text = mode, text
     def hide(self): self.mode = ''
+    def tint(self, t): pass
     def point(self, box): pass
     def tick(self):
         if bool(self.mode) != self.shown:
@@ -302,15 +303,21 @@ class Orb:
 class Stage:
     """His panel: it slides down from the top centre of the screen you are using, with a row of ticks that move with the sound. Drawn here and handed to Windows, so it has soft edges and never takes the keyboard."""
     W, H, SLAB, N = 660, 190, 560, 45
-    ACCENT, INK, DIM, LOW = (np.array(v, 'float32') / 255 for v in ((116, 217, 159), (238, 241, 244), (163, 175, 187), (91, 104, 116)))
+    ACCENT, INK = np.array([116, 217, 159], 'float32') / 255, np.array([238, 241, 244], 'float32') / 255
     def __init__(self, k=None):
         self.mode, self.text, self.level, self.loud, self.t0, self.out, self.on, self.calm = '', '', 0.0, 0.0, 0.0, 0.0, False, False
         self.box = self.drawn = self.hr = self.rpic = None
-        self.ev, self.cache, self.base, self.said, self.since, self.at = threading.Event(), {}, {}, '', 0.0, (0, 0)
+        self.tint(None); self.ev, self.cache, self.base, self.said, self.since, self.at = threading.Event(), {}, {}, '', 0.0, (0, 0)
         if WIN: self.window()
         self.size(k or 1.0)
     def show(self, mode, text=''): self.text = text; self.mode = mode; self.ev.set()
     def hide(self): self.mode = ''
+    def tint(self, t):
+        """Match the theme on the phone: [panel, accent, 1 if it is a light one]. Anything odd means the usual colours."""
+        try: card, accent = (np.array([int(x[i:i + 2], 16) for i in (1, 3, 5)], 'float32') / 255 if re.fullmatch(r'#[0-9a-f]{6}', x) else 1 / 0 for x in t[:2]); light = bool(t[2])
+        except (TypeError, ValueError, LookupError, ZeroDivisionError): card, accent, light = np.array([28, 33, 39], 'float32') / 255, self.ACCENT, False
+        ink = np.array([0.09, 0.10, 0.12], 'float32') if light else self.INK; self.pal = (card, accent, ink, card + (ink - card) * 0.66, card + (ink - card) * 0.34, light)
+        if getattr(self, 'base', None) is not None: self.base = {}
     def size(self, k):
         """Everything that stays the same is worked out once."""
         self.k, self.w, self.h = k, int(self.W * k), int(self.H * k); self.cache.clear(); self.base.clear(); self.tall = 104.0; self.hs = np.full(self.N, 0.1, 'float32')
@@ -318,13 +325,14 @@ class Stage:
     def ease(t): t = min(1.0, max(0.0, t)); return 1 - (1 - t) ** 3
     def slab(self, tall):
         """The empty panel at one height: flat against the top of the screen, round at the bottom, with a soft shadow."""
-        if tall not in self.base:
-            if len(self.base) > 60: self.base.clear()
+        base, (card, *_, light) = self.base, self.pal
+        if tall not in base:
+            if len(base) > 60: base.clear()
             y, x = np.mgrid[0:self.h, 0:self.w].astype('float32'); x, y, r = np.abs(x + 0.5 - self.w / 2) / self.k, (y + 0.5) / self.k, 24.0
             def far(low): qx, qy = x - self.SLAB / 2 + r, y - tall - low + r; return np.minimum(np.maximum(qx, qy), 0) + np.sqrt(np.maximum(qx, 0) ** 2 + np.maximum(qy, 0) ** 2) - r
             d = far(0); body = np.clip(0.5 - d * self.k, 0, 1); shade = np.exp(-np.maximum(far(6), 0) ** 2 / 260) * 0.25 * np.clip((self.W / 2 - x) / 14, 0, 1); lip = np.clip(1 - np.abs(d + 0.8), 0, 1) * np.clip((y - 6) / 40, 0, 1)
-            self.base[tall] = body[..., None] * (np.array([28, 33, 39], 'float32') / 255) + (lip * body)[..., None] * 0.09, body + shade * (1 - body)
-        return self.base[tall]
+            base[tall] = np.clip(body[..., None] * card + (lip * body)[..., None] * (-0.12 if light else 0.09), 0, 1), body + shade * (1 - body)
+        return base[tall]
     def heights(self, t):
         """How tall each tick should be, 0 to 1, and how lit up it is. Each state has its own shape, not only its own colour."""
         i = np.arange(self.N, dtype='float32'); mid = self.N // 2; d = np.abs(i - mid); h = np.where(i % 11 == 0, 0.34, 0.18); lit = np.zeros(self.N, 'float32')
@@ -338,15 +346,15 @@ class Stage:
         return np.clip(h, 0, 1), lit
     def draw(self, t, gone=0.0, words=None):
         """One picture, t seconds in. gone goes from 0 to 1 as he leaves. Returns colour already multiplied by how solid it is."""
-        k = self.k; rgb, a = self.slab(round(self.tall)); rgb, a = rgb.copy(), a.copy(); want, lit = self.heights(t); self.hs += (want - self.hs) * 0.5
+        _, accent, ink, dim, low, _ = self.pal; k = self.k; rgb, a = self.slab(round(self.tall)); rgb, a = rgb.copy(), a.copy(); want, lit = self.heights(t); self.hs += (want - self.hs) * 0.5
         # the ticks open out from the middle, with a line of light running along them
         mid = self.N // 2; open_ = 1.0 if self.calm else self.ease((t - 0.12) / 0.5); step = (self.SLAB - 48) / (self.N - 1); cy = self.tall - 33; wave = (t - 0.2) * 60
         for i in range(self.N):
             off = i - mid; glow = lit[i] if self.calm or t > 0.9 else max(lit[i], 1 - abs(abs(off) - wave) / 4); h = max(3.0, 40 * float(self.hs[i]) * open_); w = 4 if off == 0 else 2.4
             x = self.W / 2 + off * step * open_; x0 = int(round((x - w / 2) * k)); x1 = x0 + max(2, int(round(w * k))); y0, y1 = int(round((cy - h / 2) * k)), int(round((cy + h / 2) * k)); g = min(1.0, max(0.0, float(glow)))
-            rgb[y0:y1, x0:x1] = self.ACCENT * g + (self.DIM if i % 11 == 0 else self.LOW) * (1 - g)
+            rgb[y0:y1, x0:x1] = accent * g + (dim if i % 11 == 0 else low) * (1 - g)
         if words is not None:
-            v = words[..., None] * (1.0 if self.calm else self.ease((t - 0.1) / 0.3)); rgb = rgb * (1 - v) + v * (self.DIM if self.mode == 'think' or not self.text.strip() else self.INK)
+            v = words[..., None] * (1.0 if self.calm else self.ease((t - 0.1) / 0.3)); rgb = rgb * (1 - v) + v * (dim if self.mode == 'think' or not self.text.strip() else ink)
         # slide down from above the screen, and back up
         solid = min(1.0, t / 0.2) * (1 - gone) if self.calm else 1.0; up = 0 if self.calm else int(round((1 - self.ease(t / 0.42) * (1 - min(1.0, gone) ** 2)) * (self.tall + 30) * k))
         if up > 0: rgb, a = (np.concatenate([q[up:], np.zeros((min(up, self.h),) + q.shape[1:], 'float32')])[:self.h] for q in (rgb, a))
@@ -447,6 +455,7 @@ class Stage:
 
 class NoOrb:
     def show(self, *a): pass
+    def tint(self, t): pass
     def point(self, box): pass
     def hide(self): pass
     level = 0.0
@@ -479,7 +488,7 @@ def png(a):
     c = lambda n, x: struct.pack('>I', len(x)) + n + x + struct.pack('>I', zlib.crc32(n + x)); return b'\x89PNG\r\n\x1a\n' + c(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + c(b'IDAT', z) + c(b'IEND', b'')
 
 # ---- Putting it together
-MORE = r"^\W*(?:(?:and|also|then|now|actually|no|ok|okay|yes|yeah|please|can you|could you|jarvis|hey)\W+)*(?:open|close|quit|play|watch|pause|resume|skip|next|stop|turn|set|volume|mute|unmute|lock|sleep|shut|restart|remind|remember|forget|cancel|what|what's|whats|who|who's|when|where|how|is|are|do|does|did|can|could|will|tell|show|find|put|switch|use|make|type|google|search|look|read|clip|save|join|start|launch|good morning|minimi[sz]e|maximi[sz]e|timer|add|move|try|again|undo|louder|quieter|click|press|scroll|tap|select|walk|let me know|warn|watch|fill)\b"
+MORE = r"^\W*(?:(?:and|also|then|now|actually|no|ok|okay|yes|yeah|please|can you|could you|jarvis|hey)\W+)*(?:open|close|quit|play|watch|pause|resume|skip|next|stop|turn|set|volume|mute|unmute|lock|sleep|shut|restart|remind|remember|forget|cancel|what|what's|whats|who|who's|when|where|how|is|are|do|does|did|can|could|will|tell|show|find|put|switch|use|make|type|google|search|look|read|clip|save|join|start|launch|good morning|minimi[sz]e|maximi[sz]e|timer|add|move|try|again|undo|undeafen|deafen|unmute|reopen|bring back|put it back|louder|quieter|click|press|scroll|tap|select|walk|let me know|warn|watch|fill)\b"
 CUT = r"^\W*(?:stop|wait|hold on|cancel|no\b(?!w)|nope|not that|actually|i meant|wrong|the other)\b"
 HALT = r"\W*(?:(?:no|please|ok|okay|just)\W+)*(?:stop(?: it| that| now| there)?|wait|hold on|cancel(?: that)?|never ?mind|enough|leave it|forget it|no|quit|don.?t)\W*"
 SHOW = r"\b(?:show me where|where (?:do|should|would|can) i (?:click|press|tap|go|find)|where(?:'s| is) the .{2,40} (?:button|setting|option|menu|tab|link|icon)|point (?:to|at|out)|which (?:button|one do i (?:press|click)))\b"
@@ -494,7 +503,7 @@ class Jarvis:
     cut = ahead = None; halt = threading.Event()
     def __init__(self, orb):
         self.orb, self.pressed, self.quit, self.busy = orb, threading.Event(), threading.Event(), False
-        self.news, self.follow = [], True
+        self.news, self.follow, self.worn = [], True, None
         self.server, self.ears, self.voice = Server(), Ears(), Voice(); self.mic, self.speaker = Mic(), Speaker(self.voice.rate)
     def level(self, v): self.orb.level = max(self.orb.level, v)
     def talk(self, text):
@@ -667,6 +676,7 @@ class Jarvis:
         while not self.quit.wait(wait):
             r = self.server.post('news', {}, timeout=10); wait = 4 if 'news' in r else 20
             if isinstance(r.get('news'), list): self.news += [str(x)[:240] for x in r['news']]; self.follow = r.get('follow') is not False
+            if 'tint' in r and r['tint'] != self.worn: self.worn = r['tint']; self.orb.tint(self.worn)
     def reply(self, r, depth=0):
         say = str(r.get('say') or r.get('error') or 'Done.')
         if r.get('choices') and depth < 2:
