@@ -300,62 +300,61 @@ class Orb:
         self.tk.after(40, self.tick)
     def loop(self): self.tk.mainloop()
 class Stage:
-    """His entrance: he drops in at the top centre of the screen you are using, then opens out. Drawn here and handed to Windows, so it has soft edges and never takes the keyboard."""
-    W, H = 760, 236
-    COL = {'listen': (0.45, 0.93, 0.72), 'think': (1.0, 0.80, 0.42), 'talk': (0.50, 0.76, 1.0), 'load': (0.6, 0.65, 0.7)}
+    """His panel: it slides down from the top centre of the screen you are using, with a row of ticks that move with the sound. Drawn here and handed to Windows, so it has soft edges and never takes the keyboard."""
+    W, H, SLAB, N = 660, 190, 560, 45
+    ACCENT, INK, DIM, LOW = (np.array(v, 'float32') / 255 for v in ((116, 217, 159), (238, 241, 244), (163, 175, 187), (91, 104, 116)))
     def __init__(self, k=None):
-        self.mode, self.text, self.level, self.loud, self.t0, self.out, self.on = '', '', 0.0, 0.0, 0.0, 0.0, False
+        self.mode, self.text, self.level, self.loud, self.t0, self.out, self.on, self.calm = '', '', 0.0, 0.0, 0.0, 0.0, False, False
         self.box = self.drawn = self.hr = self.rpic = None
-        self.ev, self.col, self.cache = threading.Event(), np.array(self.COL['listen'], 'float32'), {}
+        self.ev, self.cache, self.base, self.said, self.since, self.at = threading.Event(), {}, {}, '', 0.0, (0, 0)
         if WIN: self.window()
         self.size(k or 1.0)
     def show(self, mode, text=''): self.text = text; self.mode = mode; self.ev.set()
     def hide(self): self.mode = ''
     def size(self, k):
         """Everything that stays the same is worked out once."""
-        self.k, self.w, self.h = k, int(self.W * k), int(self.H * k); y, x = np.mgrid[0:self.h, 0:self.w].astype('float32'); self.x, self.y = x / k - self.W / 2, y / k
-        self.cache.clear(); self.nx = self.x[0]; self.ny = self.y[:, 0]
+        self.k, self.w, self.h = k, int(self.W * k), int(self.H * k); self.cache.clear(); self.base.clear(); self.tall = 104.0; self.hs = np.full(self.N, 0.1, 'float32')
     @staticmethod
     def ease(t): t = min(1.0, max(0.0, t)); return 1 - (1 - t) ** 3
-    @staticmethod
-    def spring(t): t = min(1.0, max(0.0, t)); return 1 - math.exp(-3.6 * t) * math.cos(6.5 * t) * (1 - t)
+    def slab(self, tall):
+        """The empty panel at one height: flat against the top of the screen, round at the bottom, with a soft shadow."""
+        if tall not in self.base:
+            if len(self.base) > 60: self.base.clear()
+            y, x = np.mgrid[0:self.h, 0:self.w].astype('float32'); x, y, r = np.abs(x + 0.5 - self.w / 2) / self.k, (y + 0.5) / self.k, 24.0
+            def far(low): qx, qy = x - self.SLAB / 2 + r, y - tall - low + r; return np.minimum(np.maximum(qx, qy), 0) + np.sqrt(np.maximum(qx, 0) ** 2 + np.maximum(qy, 0) ** 2) - r
+            d = far(0); body = np.clip(0.5 - d * self.k, 0, 1); shade = np.exp(-np.maximum(far(6), 0) ** 2 / 260) * 0.25 * np.clip((self.W / 2 - x) / 14, 0, 1); lip = np.clip(1 - np.abs(d + 0.8), 0, 1) * np.clip((y - 6) / 40, 0, 1)
+            self.base[tall] = body[..., None] * (np.array([28, 33, 39], 'float32') / 255) + (lip * body)[..., None] * 0.09, body + shade * (1 - body)
+        return self.base[tall]
+    def heights(self, t):
+        """How tall each tick should be, 0 to 1, and how lit up it is. Each state has its own shape, not only its own colour."""
+        i = np.arange(self.N, dtype='float32'); mid = self.N // 2; d = np.abs(i - mid); h = np.where(i % 11 == 0, 0.34, 0.18); lit = np.zeros(self.N, 'float32')
+        noise = np.abs(np.sin(i * 1.9 + t * 13) * 0.6 + np.sin(i * 0.7 - t * 9) * 0.4)
+        if self.mode == 'think':  # a small hill runs along
+            q = np.exp(-(i - ((t * 26) % (self.N + 14) - 7)) ** 2 / 9); h = h + q * 0.5; lit = np.clip(q * 1.6 - 0.2, 0, 1)
+        elif self.mode == 'talk':  # grows out from the middle
+            reach = 5 + 17 * self.loud; lit = np.clip(reach - d + 1, 0, 1); h = h + lit * (0.16 + 0.46 * self.loud) * (1 - d / (reach + 6)) * (0.75 + 0.25 * noise)
+        else: h = h + noise * (0.05 + 0.95 * self.loud) * np.exp(-d * d / 150) * 1.2  # follows your voice
+        if self.mode != 'think': h[mid] = max(h[mid], 0.8); lit[mid] = 1
+        return np.clip(h, 0, 1), lit
     def draw(self, t, gone=0.0, words=None):
         """One picture, t seconds in. gone goes from 0 to 1 as he leaves. Returns colour already multiplied by how solid it is."""
-        c, e, s = self.col, self.ease, self.spring; g = 1 - e(gone); drop, open_, lvl = s(t / 0.62), e((t - 0.26) / 0.5) * g, self.loud
-        cy = -46 + (54 + 46) * drop - 70 * e(gone); a = np.zeros((self.h, self.w), 'float32'); rgb = np.zeros((self.h, self.w, 3), 'float32')
-        # the panel
-        if open_ > 0.01:
-            hw, hh = 34 + 296 * open_, 30 + 32 * open_; my = cy + 14 * open_; qx, qy = np.abs(self.x) - hw + 34, np.abs(self.y - my) - hh + 30
-            d = np.minimum(np.maximum(qx, qy), 0) + np.sqrt(np.maximum(qx, 0) ** 2 + np.maximum(qy, 0) ** 2) - 30
-            sh = np.exp(-np.maximum(d, 0) ** 2 / 500) * (d > -2) * 0.34 * open_; a = np.maximum(a, sh)
-            body = np.clip(0.5 - d * self.k, 0, 1) * 0.93 * min(1, open_ * 1.6); top = np.clip((my + hh - self.y) / (2 * hh), 0, 1)
-            rgb = body[..., None] * (np.array([0.035, 0.075, 0.095], 'float32') + top[..., None] * np.array([0.045, 0.075, 0.09], 'float32')); a = body + a * (1 - body)
-            edge = np.exp(-(d + 1.2) ** 2 / 1.6) * open_ * (0.35 + 0.65 * np.exp(-self.x ** 2 / 26000)); rgb += edge[..., None] * c * 0.75; a = np.maximum(a, edge * 0.8)
-        light = np.zeros((self.h, self.w), 'float32')
-        # a line of light runs out along the top edge as he arrives
-        if t < 0.75: f = e(t / 0.5); light += np.exp(-self.y ** 2 / 9) * np.clip(1 - np.abs(self.x) / (380 * f + 1), 0, 1) * (1 - e((t - 0.25) / 0.5)) * 1.3
-        r = np.sqrt(self.x ** 2 + (self.y - cy) ** 2) + 0.01
-        # two rings spread when he lands
-        for n in (0.24, 0.40):
-            q = (t - n) / 0.75
-            if 0 < q < 1: light += np.exp(-(r - 20 - 150 * self.ease(q)) ** 2 / (7 + 40 * q)) * (1 - q) ** 2 * 0.75
-        # the wave, from him outwards, moving with the sound
-        if open_ > 0.3:
-            i0, i1 = np.searchsorted(self.ny, [cy - 36, cy + 36]); X = np.abs(self.nx); Y = self.ny[i0:i1, None]; env = np.clip((X - 34) / 60, 0, 1) * np.clip((306 * open_ - X) / 120, 0, 1)
-            amp = (4 + 26 * lvl) if self.mode != 'think' else 7
-            for n, (f, v, o) in enumerate(((0.045, 7.0, 0.85), (0.071, -9.5, 0.5), (0.028, 5.0, 0.45))):
-                yy = cy + env * amp * np.sin(X * f - t * v + n * 1.7) * (0.6 + 0.4 * np.sin(X * 0.017 + t * 2.1 + n)); light[i0:i1] += np.exp(-(Y - yy) ** 2 / (2.2 + 1.6 * n)) * o * np.clip((X - 30) / 30, 0, 1) * np.clip((300 * open_ - X) / 90, 0, 1)
-        # him
-        z = (19 + 7 * lvl + 1.2 * math.sin(t * 2.4)) * (0.4 + 0.6 * drop) * g; th = np.arctan2(self.y - cy, self.x)
-        swirl = 0.78 + 0.22 * np.sin(th * 3 + t * 3.2 + r * 0.16) * np.sin(th * 2 - t * 2.1); core = np.clip((z - r) * self.k * 0.6 + 0.5, 0, 1); light += np.exp(-np.maximum(r - z, 0) / (13 + 12 * lvl)) * 0.55 * g + np.exp(-(r - z - 7) ** 2 / 3) * 0.55 * g * swirl
-        light = np.minimum(light, 1.25); rgb += light[..., None] * c; hot = core * np.clip(1.15 - r / (z + 0.01) * 0.55, 0, 1) * swirl
-        rgb = rgb * (1 - core[..., None] * 0.9) + core[..., None] * c * 0.55 * swirl[..., None] + hot[..., None] * 0.62; a = np.maximum(a, np.minimum(1, np.maximum(light * 0.95, core)))
-        if words is not None and open_ > 0.75:
-            v = words[..., 0] * (open_ - 0.75) * 4 * g; rgb = rgb * (1 - v[..., None]) + v[..., None] * np.array([0.95, 0.98, 1.0], 'float32'); a = np.maximum(a, v)
-        a = np.clip(a, 0, 1); return np.minimum(np.clip(rgb, 0, 1), a[..., None]), a
+        k = self.k; rgb, a = self.slab(round(self.tall)); rgb, a = rgb.copy(), a.copy(); want, lit = self.heights(t); self.hs += (want - self.hs) * 0.5
+        # the ticks open out from the middle, with a line of light running along them
+        mid = self.N // 2; open_ = 1.0 if self.calm else self.ease((t - 0.12) / 0.5); step = (self.SLAB - 48) / (self.N - 1); cy = self.tall - 33; wave = (t - 0.2) * 60
+        for i in range(self.N):
+            off = i - mid; glow = lit[i] if self.calm or t > 0.9 else max(lit[i], 1 - abs(abs(off) - wave) / 4); h = max(3.0, 40 * float(self.hs[i]) * open_); w = 4 if off == 0 else 2.4
+            x = self.W / 2 + off * step * open_; x0 = int(round((x - w / 2) * k)); x1 = x0 + max(2, int(round(w * k))); y0, y1 = int(round((cy - h / 2) * k)), int(round((cy + h / 2) * k)); g = min(1.0, max(0.0, float(glow)))
+            rgb[y0:y1, x0:x1] = self.ACCENT * g + (self.DIM if i % 11 == 0 else self.LOW) * (1 - g)
+        if words is not None:
+            v = words[..., None] * (1.0 if self.calm else self.ease((t - 0.1) / 0.3)); rgb = rgb * (1 - v) + v * (self.DIM if self.mode == 'think' or not self.text.strip() else self.INK)
+        # slide down from above the screen, and back up
+        solid = min(1.0, t / 0.2) * (1 - gone) if self.calm else 1.0; up = 0 if self.calm else int(round((1 - self.ease(t / 0.42) * (1 - min(1.0, gone) ** 2)) * (self.tall + 30) * k))
+        if up > 0: rgb, a = (np.concatenate([q[up:], np.zeros((min(up, self.h),) + q.shape[1:], 'float32')])[:self.h] for q in (rgb, a))
+        a = np.clip(a, 0, 1) * solid; return np.minimum(np.clip(rgb, 0, 1) * solid, a[..., None]), a
     def frame(self, now):
-        self.loud += (min(1.0, self.level * 7) - self.loud) * 0.35; self.level *= 0.86; self.col += (np.array(self.COL.get(self.mode, self.COL['talk']), 'float32') - self.col) * 0.16
-        rgb, a = self.draw(now - self.t0, (now - self.out) / 0.32 if self.out else 0.0, self.words()); return rgb, a
+        self.loud += (min(1.0, self.level * 7) - self.loud) * 0.35; self.level *= 0.86; w, lines = self.words() or (None, 1); goal = 104.0 if lines < 2 else 130.0
+        self.tall = goal if self.calm or now - self.t0 < 0.05 or abs(goal - self.tall) < 0.6 else self.tall + (goal - self.tall) * 0.35
+        return self.draw(now - self.t0, (now - self.out) / 0.3 if self.out else 0.0, w)
     # -- Windows' side of it
     def window(self):
         from ctypes import wintypes as w
@@ -382,15 +381,17 @@ class Stage:
         except Exception: k = self.u.GetDpiForSystem() / 96 if hasattr(self.u, 'GetDpiForSystem') else 1.0
         k = min(1.6, max(1.0, k), (r - l) / self.W)
         if abs(k - self.k) > 0.01 or not self.pics:
-            for dc, bm, _ in self.pics: self.g.DeleteObject(bm)
-            self.size(k); self.pics = [self.picture(self.w, self.h), self.picture(self.w, self.h)]; self.font = self.g.CreateFontW(-int(17 * k), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 4, 0, 'Segoe UI')
-        self.at = (int((l + r) / 2 - self.w / 2), t)
+            for dc, bm, _ in self.pics: self.g.DeleteDC(dc); self.g.DeleteObject(bm)
+            self.size(k); self.pics = [self.picture(self.w, self.h), self.picture(self.w, self.h)]; self.font = self.g.CreateFontW(-int(20 * k), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 4, 0, 'Segoe UI')
+        self.at = (int((l + r) / 2 - self.w / 2), t); on = ctypes.c_int(1); self.calm = bool(self.u.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0)) and not on.value  # Windows' own "animation effects" switch
     def words(self):
+        """The words as a mask, and how many lines they took."""
         t = self.text.strip() or {'listen': 'Listening', 'think': 'Thinking', 'talk': ''}.get(self.mode, '')
         if not WIN or not t: return None
         if t not in self.cache:
-            dc, _, px = self.pics[1]; px[:] = 0; g = self.g; g.SelectObject(dc, self.font); g.SetTextColor(dc, 0xFFFFFF); g.SetBkMode(dc, 1); k = self.k
-            r = (ctypes.c_long * 4)(int((self.W / 2 - 296) * k), int(86 * k), int((self.W / 2 + 296) * k), int(122 * k)); self.u.DrawTextW(dc, t, -1, ctypes.byref(r), 0x1 | 0x4 | 0x20 | 0x800 | 0x8000); g.GdiFlush(); self.cache = {t: px[..., :1].astype('float32') / 255}
+            dc, _, px = self.pics[1]; px[:] = 0; g = self.g; g.SelectObject(dc, self.font); g.SetTextColor(dc, 0xFFFFFF); g.SetBkMode(dc, 1); k = self.k; l, r = int((self.W / 2 - 254) * k), int((self.W / 2 + 254) * k); how = 0x1 | 0x10 | 0x800
+            one = (ctypes.c_long * 4)(0, 0, 9999, 0); high = self.u.DrawTextW(dc, t, -1, ctypes.byref(one), 0x20 | 0x400 | 0x800); two = one[2] > r - l; top = int((13 if two else 21) * k)
+            box = (ctypes.c_long * 4)(l, top, r, top + high * (2 if two else 1)); self.u.DrawTextW(dc, t, -1, ctypes.byref(box), how | 0x2000 | 0x8000); g.GdiFlush(); self.cache = {t: (px[..., 0].astype('float32') / 255, 2 if two else 1)}
         return self.cache[t]
     def put(self, rgb, a):
         dc, _, px = self.pics[0]; px[..., 0], px[..., 1], px[..., 2], px[..., 3] = rgb[..., 2] * 255, rgb[..., 1] * 255, rgb[..., 0] * 255, a * 255
@@ -430,14 +431,14 @@ class Stage:
             if not self.mode and not self.on: self.ev.wait(0.04 if up else 0.25); self.ev.clear(); continue
             try:
                 now = time.time()
-                if self.mode and not self.on: self.on = True; self.out = 0.0; self.t0 = now; self.col[:] = self.COL.get(self.mode, self.COL['listen']); self.place()
+                if self.mode and not self.on: self.on = True; self.out = 0.0; self.t0 = now; self.place()
                 elif self.mode: self.out = 0.0
                 elif not self.out: self.out = now
                 ok = self.put(*self.frame(now))
                 if now == self.t0: self.u.ShowWindow(self.hw, 4)
                 if now == self.t0 or int(now * 2) != int((now - 0.04) * 2): self.u.SetWindowPos(self.hw, -1, 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
                 if not ok and not bad: bad = True; log('window: Windows did not draw it')
-                if self.out and now - self.out > 0.32: self.on = False; self.u.ShowWindow(self.hw, 0); continue
+                if self.out and now - self.out > 0.3: self.on = False; self.u.ShowWindow(self.hw, 0); continue
                 time.sleep(max(0.012, 0.033 - (time.time() - now)))
             except Exception as e:
                 if not bad: bad = True; log(f'window: {type(e).__name__}: {e}')
@@ -499,7 +500,7 @@ class Jarvis:
     def talk(self, text):
         t = speakable(text)
         if not t: return
-        self.orb.show('talk', text[:92])
+        self.orb.show('talk', text[:160])
         if os.path.exists(QUIET): time.sleep(min(4, 1.2 + len(t) / 25)); return
         over = threading.Event(); ear = threading.Thread(target=self.cutting, args=(over,), daemon=True) if os.path.exists(WAKE) and self.mic.s else None; self.cut = None
         if ear: ear.start()

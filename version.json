@@ -1,32 +1,29 @@
 {
- "version": 19,
+ "version": 20,
  "notes": [
-  "A fresh look, using your design notes: calmer screens with one main button each",
-  "New volume dial: drag the ruler, or tap a mark",
-  "The More tab is grouped, with icons and a short description for each thing",
-  "Launch buttons show the icons of the apps inside",
-  "Tapping an app answers straight away, and a tick shows when it worked",
-  "Pull a pop-up down to close it"
+  "Jarvis has a new look: a panel slides down from the top, with a row of ticks that move with your voice",
+  "Long answers now fit on two lines",
+  "27 more themes under More, in the More tab, including Ocean, Galaxy, Neon, Sunset and Halloween. Light, Dark and Match phone stay up front"
  ],
  "main": {
   "helper.ps1": "f69f2d44eac7a1da3e698c97053a02bac171f4017091ac4b73cda04a0fc02fa7",
-  "page.html": "e0b1b30b509c0e05c98396c3b807c689a14b749c7ab7192349cce9f028804910",
+  "page.html": "7d20a48791553fccf38687ef1fa04d563279f1b24ee834bba03115f4a1c536a6",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
   "addapps.ps1": "d6d91cd94aa2bb9256e0ffa1b14519060c1f9eaff6682bdd268f6301f237f752",
   "games.ps1": "61d87b139208c30e5a9e95efb8aa35a481f5567d5415657a55d6da734b386913",
   "pair.ps1": "25413361a1001a32329f6327479c892bfba25b0582a0febb13f7d7a1056159a1",
   "pair-template.html": "7edcb06b94adc53ae34e459d44dd12a54bb155969880e65e3a2b66167ee0bea4",
   "pin.ps1": "23c6f15874737ece7b8ae9dee3c45062ff6197764e2f2bb472b30a549150951c",
-  "version.txt": "a9742eb8ee320e006666aef25ae9aeed948247f3125c9cafa7cf97b7e7467dd5"
+  "version.txt": "5378796307535df3ec8d8b15a2e2dc5641419c3d3060cfe32238c0fa973f7aa3"
  },
  "server": {
   "server.py": "7af7657a03c9801a4d1800b1e5d69b816f5f86018206bdd7095542b35f9361a2",
-  "page.html": "e0b1b30b509c0e05c98396c3b807c689a14b749c7ab7192349cce9f028804910",
+  "page.html": "7d20a48791553fccf38687ef1fa04d563279f1b24ee834bba03115f4a1c536a6",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
-  "version.txt": "a9742eb8ee320e006666aef25ae9aeed948247f3125c9cafa7cf97b7e7467dd5"
+  "version.txt": "5378796307535df3ec8d8b15a2e2dc5641419c3d3060cfe32238c0fa973f7aa3"
  },
  "extra": {
-  "jarvis.py": "6d08812d473b6bbdd6ca24be0d84957daea3f104d91dd17980bae382092f8f5f",
+  "jarvis.py": "7a2601c656d946d1ca453d748b250ffe1477385b81ca0e6fbac4371b2767b458",
   "jarvis-setup.ps1": "ee2474a82914a4fbe6fb9ceeca47329ec0c0c96812924e62efc0262a5161d63d",
   "jarvis-requirements.txt": "9f6389a34b62267dbee0f57da91bda55f8e102e3d1aca5c098655960eee51013"
  }
