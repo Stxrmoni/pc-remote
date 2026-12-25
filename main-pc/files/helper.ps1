@@ -844,7 +844,7 @@ function Read-Now($b) {
   # The cover is only sent when the phone hasn't got it yet, and made small first.
   if ($b.pic -and [string]$b.have -cne $k) {
     if ($script:Cover.k -cne $k -or -not $script:Cover.p) {
-      $p = ''; try { if ($m.Thumbnail) { $st = Wait-Win ($m.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType]); if ($st -and $st.Size -lt 8MB) { Add-Type -AssemblyName System.Drawing; $in = [IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($st.GetInputStreamAt(0)); $g = [Drawing.Image]::FromStream($in); $z = [Math]::Min(1, 160 / [Math]::Min($g.Width, $g.Height)); $sm = New-Object Drawing.Bitmap $g, ([Math]::Max(1, [int]($g.Width * $z))), ([Math]::Max(1, [int]($g.Height * $z))); $ms = New-Object IO.MemoryStream; $sm.Save($ms, [Drawing.Imaging.ImageFormat]::Jpeg); $p = [Convert]::ToBase64String($ms.ToArray()); $g.Dispose(); $sm.Dispose(); $in.Dispose() } } } catch { Log "cover: $_" }
+      $p = ''; try { if ($m.Thumbnail) { $st = Wait-Win ($m.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType]); if ($st) { Add-Type -AssemblyName System.Drawing; $in = [IO.WindowsRuntimeStreamExtensions].GetMethod('AsStream', [Type[]]@([Windows.Storage.Streams.IRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime])).Invoke($null, @($st)); if ($in.Length -gt 8MB) { throw 'too big' }; $g = [Drawing.Image]::FromStream($in); $z = [Math]::Min(1, 160 / [Math]::Min($g.Width, $g.Height)); $sm = New-Object Drawing.Bitmap $g, ([Math]::Max(1, [int]($g.Width * $z))), ([Math]::Max(1, [int]($g.Height * $z))); $ms = New-Object IO.MemoryStream; $sm.Save($ms, [Drawing.Imaging.ImageFormat]::Jpeg); $p = [Convert]::ToBase64String($ms.ToArray()); $g.Dispose(); $sm.Dispose(); $in.Dispose() } } } catch { Log "cover: $_" }
       $script:Cover = @{ k=$k; p=$p }
     }
     $o.pic = $script:Cover.p
@@ -1026,7 +1026,7 @@ namespace PCR {
   public class Who { public string id, name; public bool mute, deaf; public DateTime till; }
   public static class Rpc {
     static string file, pipeName, tokenUrl; static bool run; static volatile bool fresh; static readonly object L = new object(); static List<Who> now = new List<Who>(); static string room = "", me = "";
-    public static volatile string State = "off";
+    public static volatile string State = "off", Err = "";
     static readonly JavaScriptSerializer J = new JavaScriptSerializer();
     static string Lock(string s) { return Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(s), null, DataProtectionScope.CurrentUser)); }
     static string Open(string s) { return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(s), null, DataProtectionScope.CurrentUser)); }
@@ -1036,12 +1036,13 @@ namespace PCR {
     public static void Start(string f, string p, string u) { file = f; pipeName = p; tokenUrl = u; if (run) return; run = true; Thread t = new Thread(Loop); t.IsBackground = true; t.Start(); }
     public static void Read(List<Who> l, out string r, out string m) { lock (L) { l.AddRange(now); r = room; m = me; } }
     static void Clear() { lock (L) { now = new List<Who>(); room = ""; } }
-    static void Loop() { while (true) { if (File.Exists(file) && (fresh || State != "no")) { fresh = false; try { Session(); } catch (Exception e) { if (State != "no" && State != "keys") State = e is TimeoutException || e is IOException || e is ObjectDisposedException ? "closed" : "problem"; } Clear(); } for (int i = 0; i < 50 && !fresh; i++) Thread.Sleep(State == "keys" ? 1000 : 200); } }
+    static void Loop() { while (true) { if (File.Exists(file) && (fresh || State != "no")) { fresh = false; try { Session(); } catch (Exception e) { if (State != "no" && State != "keys") Err = e.GetType().Name + ": " + e.Message; if (State != "no" && State != "keys") State = e is TimeoutException || e is IOException || e is ObjectDisposedException ? "closed" : "problem"; } Clear(); } for (int i = 0; i < 50 && !fresh; i++) Thread.Sleep(State == "keys" ? 1000 : 200); } }
     static string S(object o, string k) { Dictionary<string, object> d = o as Dictionary<string, object>; object v; return d != null && d.TryGetValue(k, out v) && v != null ? v.ToString() : ""; }
     static object O(object o, string k) { Dictionary<string, object> d = o as Dictionary<string, object>; object v; return d != null && d.TryGetValue(k, out v) ? v : null; }
     static bool B(object o, string k) { return S(o, k) == "True"; }
     static NamedPipeClientStream p; static BlockingCollection<Dictionary<string, object>> q; static int nonce;
-    static void Put(int op, object o) { byte[] b = Encoding.UTF8.GetBytes(J.Serialize(o)), m = new byte[b.Length + 8]; BitConverter.GetBytes(op).CopyTo(m, 0); BitConverter.GetBytes(b.Length).CopyTo(m, 4); b.CopyTo(m, 8); p.Write(m, 0, m.Length); p.Flush(); }
+    static readonly object W = new object();
+    static void Put(int op, object o) { byte[] b = Encoding.UTF8.GetBytes(J.Serialize(o)), m = new byte[b.Length + 8]; BitConverter.GetBytes(op).CopyTo(m, 0); BitConverter.GetBytes(b.Length).CopyTo(m, 4); b.CopyTo(m, 8); lock (W) { p.Write(m, 0, m.Length); p.Flush(); } }
     static void Fill(NamedPipeClientStream s, byte[] b) { int n = 0; while (n < b.Length) { int k = s.Read(b, n, b.Length - n); if (k <= 0) throw new IOException(); n += k; } }
     static string Ask(string cmd, object args, string evt) { string n = (++nonce).ToString(); Dictionary<string, object> d = new Dictionary<string, object>(); d["cmd"] = cmd; d["nonce"] = n; d["args"] = args; if (evt != null) d["evt"] = evt; Put(1, d); return n; }
     static Dictionary<string, object> Next(int ms) { Dictionary<string, object> d; return q.TryTake(out d, ms) ? d : null; }
@@ -1058,7 +1059,7 @@ namespace PCR {
     static void Session() {
       string[] k = Keys(); p = null; for (int i = 0; i < 10 && p == null; i++) { NamedPipeClientStream t = new NamedPipeClientStream(".", pipeName + i, PipeDirection.InOut, PipeOptions.Asynchronous); try { t.Connect(i == 0 ? 400 : 50); p = t; } catch { t.Dispose(); } } if (p == null) throw new IOException();
       q = new BlockingCollection<Dictionary<string, object>>(); NamedPipeClientStream mine = p; BlockingCollection<Dictionary<string, object>> box = q;
-      Thread rd = new Thread(delegate() { try { while (true) { byte[] h = new byte[8]; Fill(mine, h); int op = BitConverter.ToInt32(h, 0), n = BitConverter.ToInt32(h, 4); if (n < 0 || n > 4000000) break; byte[] b = new byte[n]; Fill(mine, b); if (op == 2) break; Dictionary<string, object> o = J.DeserializeObject(Encoding.UTF8.GetString(b)) as Dictionary<string, object>; if (op == 3) lock (L) Put(4, o); else if (o != null) box.Add(o); } } catch { } Dictionary<string, object> g = new Dictionary<string, object>(); g["cmd"] = "GONE"; box.Add(g); }); rd.IsBackground = true; rd.Start();
+      Thread rd = new Thread(delegate() { try { while (true) { byte[] h = new byte[8]; Fill(mine, h); int op = BitConverter.ToInt32(h, 0), n = BitConverter.ToInt32(h, 4); if (n < 0 || n > 4000000) break; byte[] b = new byte[n]; Fill(mine, b); if (op == 2) break; Dictionary<string, object> o = J.DeserializeObject(Encoding.UTF8.GetString(b)) as Dictionary<string, object>; if (op == 3) { object pong = o; ThreadPool.QueueUserWorkItem(delegate { try { Put(4, pong); } catch { } }); } else if (o != null) box.Add(o); } } catch (Exception x) { if (!(x is IOException || x is ObjectDisposedException)) Err = x.GetType().Name + ": " + x.Message; } Dictionary<string, object> g = new Dictionary<string, object>(); g["cmd"] = "GONE"; box.Add(g); }); rd.IsBackground = true; rd.Start();
       try {
         Dictionary<string, object> a = new Dictionary<string, object>(); a["v"] = 1; a["client_id"] = k[0]; Put(0, a); Dictionary<string, object> hi = Next(8000); if (hi == null || S(hi, "evt") != "READY") { State = "keys"; throw new Exception(); }
         string tok = k[2] == "" ? "" : Token(k[0], k[1], "grant_type=refresh_token&refresh_token=" + Uri.EscapeDataString(k[2]));
@@ -1107,7 +1108,7 @@ function Show-DiscordSetup {
   })
   $script:RpcForm = $f; $f.Show(); $f.Activate()
 }
-function Watch-Rpc { if ($script:RpcForm -and -not $script:RpcForm.IsDisposed -and $script:HasRpc) { $w = $(switch ([PCR.Rpc]::State) { 'ok' { 'Connected. You can close this.' } 'no' { 'You pressed Cancel in Discord. Press Connect to try again.' } 'keys' { 'Discord did not accept those keys. Check them, and that the redirect is http://localhost' } 'closed' { 'Open Discord on this PC first.' } default { '' } }); if ($w -and $script:RpcSay.Text -ne $w -and $script:RpcKey.Text -eq '') { $script:RpcSay.Text = $w } } }
+function Watch-Rpc { if ($script:HasRpc -and [PCR.Rpc]::Err -ne ''-and [PCR.Rpc]::Err -ne $script:RpcErr) { $script:RpcErr = [PCR.Rpc]::Err; Log "discord call: $script:RpcErr" }; if ($script:RpcForm -and -not $script:RpcForm.IsDisposed -and $script:HasRpc) { $w = $(switch ([PCR.Rpc]::State) { 'ok' { 'Connected. You can close this.' } 'no' { 'You pressed Cancel in Discord. Press Connect to try again.' } 'keys' { 'Discord did not accept those keys. Check them, and that the redirect is http://localhost' } 'closed' { 'Open Discord on this PC first.' } default { '' } }); if ($w -and $script:RpcSay.Text -ne $w -and $script:RpcKey.Text -eq '') { $script:RpcSay.Text = $w } } }
 function Save-Clip([string]$how) {
   if (-not $Clips.ContainsKey($how)) {
     $n = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName })
