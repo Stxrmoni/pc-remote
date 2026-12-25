@@ -134,6 +134,14 @@ Port 8443 keeps it from replacing another app that already uses the main address
 
 Then open the `https://...ts.net:8443` address it shows, with `/#` and your key on the end. Recordings are sent to Groq to be turned into text.
 
+## How Jarvis behaves
+
+- **Manners:** he calls you "sir" now and then and varies what he says. Say "call me boss" to change it, or "be serious" to turn it off
+- **Follow-ups:** "open Siege", then "make it quieter", "a bit more", "close it". If two things fit, he asks which
+- **Not sure:** he offers the closest thing he can do, and keeps what he didn't know under **More > Memory** so you can teach him
+- **Home line:** the newest thing worth knowing, with one button. Swipe it away
+- **Routines:** if you open the same apps around the same time on 4 or more days, he offers to ask you each day. Answer "yes", "not now" or "never". The question stays until you do. This is worked out on your server from your own log, and nothing about it goes to an AI
+
 ## Showing your Discord call
 
 This uses your own free Discord app, so your keys stay on your PC. At the PC, right-click the PC Remote icon near the clock and pick **Connect Discord**. The window lists the steps, which take about 3 minutes. Then press Authorize in Discord.

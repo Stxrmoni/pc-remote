@@ -109,6 +109,7 @@ try {
   $r = Ask 'reopen' @{ do='open'; name='C:\Windows\System32\cmd.exe' }; Check 'undo: only from the list' $r.error $r.error
   if ($c) { $r = Ask 'reopen' @{ do='open'; name=$c[0].name }; Start-Sleep 3; Check 'undo: opens it again' ($r.ok -and (Get-Process charmap -ErrorAction SilentlyContinue)) ($r | ConvertTo-Json -Compress); Check 'undo: and forgets it' (@((Ask 'reopen' @{}).closed | Where-Object { $_.name -match 'Character Map' }).Count -eq 0) }
   Stop-Process -Name charmap -Force -ErrorAction SilentlyContinue; $r = Ask 'discord' @{ do='mute' }; Check 'discord: says it is not open' ($r.open -eq $false)
+  $l = @(1..15 | ForEach-Object { Start-Sleep -Milliseconds 130; $t = [Diagnostics.Stopwatch]::StartNew(); [void](Ask 'reopen' @{}); $t.Elapsed.TotalMilliseconds } | Sort-Object); Check 'speed: answers straight away' ($l[7] -lt 45) ("middle {0:n0} ms, slowest {1:n0} ms" -f $l[7], $l[14])
   # Rubbish requests must be refused without upsetting anything.
   $odd = @('{', '[]', '"x"', 'null', '{"apps":{"a":1}}', '{"apps":[null,5,{"x":1}]}', '{"level":"abc"}', '{"groups":"x"}', '{"token":[1],"ev":7}', '{"action":["shutdown"]}', '{"action":{"a":"restart"}}', '{"url":null}', '{"id":[1,2]}')
   $worst = 0

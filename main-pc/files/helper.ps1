@@ -1766,5 +1766,6 @@ while ($true) {
     if (-not $Test) { [PCR.In]::LetGo() }
     Run-Tray; Run-Restart; Run-Night; Run-Pending; Watch-Downloads; Watch-Games; Watch-Jarvis; Watch-Site; Watch-Closed; Watch-Discord; Watch-Rpc
   } catch { Log "loop error: $_" }
-  Start-Sleep -Milliseconds $(if (((Get-Date) - $script:LastInput).TotalSeconds -lt 3) { 5 } else { 60 })
+  # Wait for the next request instead of sleeping, so nothing has to wait for the PC to wake up and look.
+  $ms = $(if (((Get-Date) - $script:LastInput).TotalSeconds -lt 3) { 5 } else { 60 }); try { if ($waiting.Count) { [void]$waiting[$waiting.Count - 1].C.Client.Poll([Math]::Min($ms, 15) * 1000, 'SelectRead') } else { [void]$listener.Server.Poll($ms * 1000, 'SelectRead') } } catch { Start-Sleep -Milliseconds 20 }
 }

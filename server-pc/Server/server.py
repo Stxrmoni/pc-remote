@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """PC Remote server. Wakes the main PC, passes button presses to its helper, looks after this PC. Standard library only."""
-import base64, datetime, difflib, glob, hashlib, html, http.server, ipaddress, json, os, re, secrets, shutil, socket, ssl, struct, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, hmac
+import base64, datetime, difflib, glob, gzip, hashlib, html, http.server, ipaddress, json, os, random, re, secrets, shutil, socket, ssl, struct, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request, hmac
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 CFG = os.path.join(DIR, 'config.json')
@@ -381,10 +381,10 @@ def icon(b):
 ALERTS = {'on': ('Your PC', 'It turned on', ''), 'ready': ('Your PC', 'Your apps are open and ready', ''), 'fail': ('Your PC', "It didn't turn on, or an app didn't open", ''),
           'dl': ('Your PC', 'A download finished', ''), 'off': ('Your PC', "It's about to shut down after downloads", ''), 'stay': ('Your PC', "Done for the night didn't shut it down", ''), 'pc': ('Your PC', 'Low storage or running hot', ''),
           'restart': ('Server PC', 'It restarted', ''), 'health': ('Server PC', 'Low storage or running hot', ''), 'phone': ('Server PC', 'A new phone connected', ''),
-          'mc': ('Your other things', 'Minecraft server went down', 'minecraft'), 'print': ('Your other things', '3D print finished or failed', 'bambu_ip'), 'game': ('Your other things', 'Roblox game got busy', 'roblox'), 'remind': ('Jarvis', 'A reminder or timer', '')}
+          'mc': ('Your other things', 'Minecraft server went down', 'minecraft'), 'print': ('Your other things', '3D print finished or failed', 'bambu_ip'), 'game': ('Your other things', 'Roblox game got busy', 'roblox'), 'remind': ('Jarvis', 'A reminder or timer', ''), 'ask': ('Jarvis', 'He has a question for you', '')}
 def has(k, ph):
     """An extra phone only hears about PCs it can use."""
-    if k in ('phone', 'remind'): return ph is cfg
+    if k in ('phone', 'remind', 'ask'): return ph is cfg
     return allowed(devs[0] if ALERTS[k][0] == 'Your PC' else HERE, ph)
 def muted(ph):
     m = ph.get('alerts_off'); return [k for k in m if k in ALERTS] if isinstance(m, list) else []
@@ -511,7 +511,7 @@ def watch(old, d, away):
     if old:
         if d.get('downloads', 0) > old.get('downloads', 0): 
             now_ = {x.get('name') for x in d.get('loading') or [] if isinstance(x, dict)}; gone = [str(x['name']) for x in old.get('loading') or [] if isinstance(x, dict) and x.get('name') and x['name'] not in now_]
-            notify('dl', 'A download finished on your main PC.'); news((f'{gone[0][:60]} has finished downloading.' if len(gone) == 1 else 'A download has finished.'))
+            notify('dl', 'A download finished on your main PC.'); news((f'{gone[0][:60]} has finished downloading.' if len(gone) == 1 else 'A download has finished.'), btn=('Open', {'ask': 'open ' + names(find(gone[0])[0])[0]}) if len(gone) == 1 and find(gone[0])[0] else None)
         t = (d.get('night') or {}).get('text', '')
         if t.startswith('Not shut down') and t != (old.get('night') or {}).get('text'): notify('stay', 'Your PC was not shut down because an app is still open.')
 
@@ -772,7 +772,7 @@ def ai(text):
             'If they want a YouTuber, or a video on YouTube that is not music, put the name or search in "youtube" instead, and do not also open YouTube; otherwise "youtube" is "". '
             'If they want to watch a particular movie or TV show, put just its title in "watch", with season and episode numbers or 0, and do not also open Stremio; otherwise "watch" is "". '
             f'If they ask about one of these, set "info" to it, otherwise "none": {", ".join(INFO)}. '
-            'If it is a general question or chat instead of a request, reply in "answer" in one to three short plain sentences, saying so if it needs live information you do not have; otherwise "answer" is "". '
+            + (f'Your name is Jarvis. In "answer" be a polite English butler with a little dry humour, call them {called()} at most once, and never let it get in the way of the facts. ' if sir() else '') + 'If it is a general question or chat instead of a request, reply in "answer" in one to three short plain sentences, saying so if it needs live information you do not have; otherwise "answer" is "". '
             'Reply with only JSON like {"open": ["exact name"], "action": "none", "music": "", "youtube": "", "watch": "", "season": 0, "episode": 0, "info": "none", "answer": ""}. '
             f'Things you can open: {json.dumps(list(opts))}. Actions: {json.dumps(["none", *ACTS])}. ' + (nick and 'Nicknames: ' + nick + '. ') + ('About this person: ' + cfg['about'] if cfg.get('about') and mine() else '') + told_ai(text))
     # The backup only takes 1,000 characters in total, so it gets short instructions and as many names as fit.
@@ -1173,7 +1173,7 @@ def watch_links():
         if link('minecraft'):
             try:
                 pl = mc_now().get('players') or {}; up = True; n = int(pl.get('online') or 0); who = {str(x.get('name'))[:20] for x in pl.get('sample') or [] if isinstance(x, dict) and x.get('name')}
-                if was.get('n') is not None and n > was['n']: new = sorted(who - was['who']); news((' and '.join(new[:3]) if new else 'Someone') + ' joined your Minecraft server.')
+                if was.get('n') is not None and n > was['n']: new = sorted(who - was['who']); news((' and '.join(new[:3]) if new else 'Someone') + ' joined your Minecraft server.', btn=('Who\'s on?', {'ask': 'who is on my minecraft server'}))
                 was['n'], was['who'] = n, who
             except (OSError, ValueError, KeyError): up = False
             was['miss'] = 0 if up else was['miss'] + 1
@@ -1215,7 +1215,7 @@ HELP = ('Try: open an app, close an app, play a song, play a YouTuber on YouTube
 MEMFILE = os.path.join(DIR, 'memory.json')
 def load_mem():
     try:
-        m = json.load(open(MEMFILE)); return {'facts': [x for x in m['facts'] if isinstance(x.get('text'), str)], 'log': [x for x in m['log'] if isinstance(x.get('ask'), str)], 'keep': m.get('keep', True) is not False, 'remind': [x for x in m.get('remind', []) if isinstance(x.get('text'), str) and isinstance(x.get('at'), (int, float)) and x.get('kind') in ('timer', 'remind') and x.get('id')], 'rang': m.get('rang', [])[-5:]}
+        m = json.load(open(MEMFILE)); return {'facts': [x for x in m['facts'] if isinstance(x.get('text'), str)], 'log': [x for x in m['log'] if isinstance(x.get('ask'), str)], 'keep': m.get('keep', True) is not False, 'missed': [x for x in m.get('missed', []) if isinstance(x.get('ask'), str)], 'remind': [x for x in m.get('remind', []) if isinstance(x.get('text'), str) and isinstance(x.get('at'), (int, float)) and x.get('kind') in ('timer', 'remind') and x.get('id')], 'rang': m.get('rang', [])[-5:]}
     except (OSError, ValueError, KeyError, TypeError, AttributeError): return {'facts': [], 'log': [], 'keep': True}
 mem = load_mem()
 def save_mem():
@@ -1312,7 +1312,9 @@ def memory(b):
         if b.get('clear') == 'facts': mem['facts'] = []; save_mem()
         if b.get('clear') == 'log': mem['log'] = []; save_mem()
         if isinstance(b.get('keep'), bool): mem['keep'] = b['keep']; save_mem()
-        return {'remind': [{'id': x['id'], 'text': told(x)[:1].upper() + told(x)[1:], 'when': due(x)} for x in reminders()], 'facts': [{**x, 'when': day(x['at'])} for x in mem['facts'][::-1]], 'keep': mem['keep'], 'count': len(mem['log']), 'log': [{'when': day(x['at']) + datetime.datetime.fromtimestamp(x['at']).strftime(' %I:%M %p').lower(), 'ask': x['ask'], 'say': x['say'], 'by': x.get('by', 'phone')} for x in mem['log'][-60:][::-1]]}
+        if b.get('unmiss'): mem['missed'] = [x for x in mem.get('missed', []) if x['ask'] != b['unmiss']]; save_mem()
+        if b.get('unroutine'): cfg['routines'] = [{**x, 'state': 'never'} if x['id'] == b['unroutine'] else x for x in routines()]; cfg.pop('question', None) if (cfg.get('question') or {}).get('rid') == b['unroutine'] else None; save()
+        return {'missed': [x['ask'] for x in mem.get('missed', [])[::-1]], 'routines': [{'id': x['id'], 'text': listed(x['names']), 'when': f'Around {oclock(x["at"])}' + {'week': ', weekdays', 'end': ', weekends'}.get(x['days'], ', every day')} for x in routines() if x['state'] == 'on'], 'remind': [{'id': x['id'], 'text': told(x)[:1].upper() + told(x)[1:], 'when': due(x)} for x in reminders()], 'facts': [{**x, 'when': day(x['at'])} for x in mem['facts'][::-1]], 'keep': mem['keep'], 'count': len(mem['log']), 'log': [{'when': day(x['at']) + datetime.datetime.fromtimestamp(x['at']).strftime(' %I:%M %p').lower(), 'ask': x['ask'], 'say': x['say'], 'by': x.get('by', 'phone')} for x in mem['log'][-60:][::-1]]}
 
 # ---- Reminders and timers. Jarvis says them out loud, and your phone gets a plain alert.
 NUMS = {w: n for n, w in enumerate('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split())}
@@ -1509,10 +1511,15 @@ def nurse():
         except (Offline, Refused, ValueError, KeyError, TypeError, IndexError): continue
         n = WORRY.get('n') or {}; WORRY['n'] = n = {k: n.get(k, 0) + 1 for k, _, _ in got}
         for k, say, text in got:
-            if n[k] >= (3 if k in ('hot', 'mem') else 1) and time.time() - WORRY.get(k, 0) > 86400: WORRY[k] = time.time(); news(say, 3600); notify('pc', text)
+            if n[k] >= (3 if k in ('hot', 'mem') else 1) and time.time() - WORRY.get(k, 0) > 86400: WORRY[k] = time.time(); news(say, 3600, btn=('Show me', {'sheet': 'pcd'})); notify('pc', text)
 def tint():
     """The panel, accent and light-or-dark of the theme on your main phone, looked up in the page itself."""
     if not opt('match'): return None
+    k = (cfg.get('theme', 'forest'), os.stat(os.path.join(DIR, 'page.html')).st_mtime_ns)
+    if TINT.get('k') != k: TINT.update(k=k, v=find_tint())
+    return TINT['v']
+TINT = {}
+def find_tint():
     try: t = next(x for x in json.loads(re.search(r'const TH=(\[\[.*?\]\]);', open(os.path.join(DIR, 'page.html'), encoding='utf8').read())[1]) if x[0] == cfg.get('theme', 'forest')); return [t[4], t[6], t[7]]
     except (OSError, ValueError, StopIteration, TypeError, IndexError): return None
 
@@ -1571,7 +1578,7 @@ def track(name, h):
         if mins >= float(os.environ.get('T_PLAYED', 10)):
             x = {'name': g['name'], 'at': int(g['at']), 'mins': round(mins), 'hot': g['hot']}
             with lock: cfg['games'] = games()[-59:] + [x]; save()
-            if now - g['last'] < 600: news(f'You played {x["name"]} for {long(x["mins"])}.' + (f' Your graphics card got to {x["hot"]} degrees.' if x['hot'] else ''), 900)
+            if now - g['last'] < 600: news(f'You played {x["name"]} for {long(x["mins"])}.' + (f' Your graphics card got to {x["hot"]} degrees.' if x['hot'] else ''), 900, btn=('Show me', {'sheet': 'pcd'}))
     if name: PLAY['g'] = {'name': name, 'at': now, 'last': now, 'hot': hot}
 def report():
     g = PLAY.get('g'); return {'now': {'name': g['name'], 'mins': round((time.time() - g['at']) / 60), 'hot': g['hot']} if g else None, 'last': games()[-5:][::-1], 'today': sum(x['mins'] for x in games() if day_of(x['at']) == datetime.date.today()) + (round((time.time() - g['at']) / 60) if g else 0)}
@@ -1614,13 +1621,219 @@ def more_ask(t):
         if m[1] in presets(): return use_preset(m[1])
         if m[1] in ('gaming', 'game', 'movie', 'music', 'night', 'quiet', 'stream', 'streaming', 'call'): return {'say': f'You have no {m[1]} sound yet. Set each app how you like it, then say "save this as {m[1]} sound".'}
 
+# ---- Jarvis's manners, follow-ups, questions and routines. All of it runs here, with no AI needed.
+def sir(): return bool(opt('sir')) and mine()
+def called(): return str(opt('name') or 'sir')[:20]
+SAYS = [(r'Done\.', ('Done, {n}.', 'As you wish, {n}.', 'Consider it done.', 'Right away, {n}.')), (r'Opened ([^.]+)\.', ('Opened {1}, {n}.', '{1}, coming right up.', 'Opening {1} for you now.', 'Certainly. Opening {1}.')),
+        (r'Closed ([^.]+)\.', ('Closed {1}.', 'That is {1} put away, {n}.', '{1} closed, {n}.')), (r'Reopened ([^.]+)\.', ('{1} back where it was, {n}.', 'Reopened {1}. We shall say no more about it.')), (r'Volume (\d+) percent\.', ('Volume {1} percent.', '{1} percent, {n}.')),
+        (r'Locked\.', ('Locked.', 'Locked up tight, {n}.')), (r'Skipped\.', ('Skipped.', 'Not a favourite, I take it.', 'Next one, {n}.')), (r'OK\.', ('Very well, {n}.', 'As you wish.')), (r'Volume up\.', ('Volume up.', 'Louder it is, {n}.')), (r'Volume down\.', ('Volume down.', 'A little quieter, {n}.')),
+        (r'Nothing is open\.', ('Nothing is open. Rather peaceful, {n}.',)), (r'Going back\.', ('Going back.', 'Once more, {n}.'))]
+TOLD = {'last': '', 'late': 0}
+def manner(r):
+    """Say the same thing a little differently each time. Questions, problems and answers from the AI are left exactly as they are."""
+    s = str(r.get('say') or '')
+    if not sir() or any(k in r for k in ('confirm', 'choices', 'try', 'quick', 'plain', 'error')) or not s: return r
+    for pat, l in SAYS:
+        if m := re.fullmatch(pat, s):
+            o = [x for x in l if x != TOLD['last']] or list(l); TOLD['last'] = c = random.choice(o); s = c.replace('{1}', m[1] if m.groups() else '').replace('{n}', called())
+            if pat.startswith('Opened') and datetime.datetime.now().hour < 5 and time.time() - TOLD['late'] > 43200: TOLD['late'] = time.time(); s += ' It is rather late, but who am I to judge.'
+            return {**r, 'say': s[:1].upper() + s[1:]}
+    m = re.match(r'([^.?!"]{6,60})\.(?= |$)', s)
+    if m and random.random() < 0.34 and not re.match(r'(?:I |Sorry|No\b|That|There is no|You have no|Say |Try )', s): s = f'{m[1]}, {called()}.' + s[m.end():]
+    return {**r, 'say': s}
+def manners_ask(t):
+    if m := re.match(LEAD + r'(?:call me|refer to me as|address me as) (?:just |simply )?([a-z][a-z ]{0,18}?)(?: from now on| instead| please)* $', t):
+        if m[1].split()[0] in ('back', 'later', 'when', 'a', 'an', 'if', 'at', 'on', 'in', 'tonight', 'tomorrow', 'after', 'before', 'once', 'today', 'soon'): return
+        set_opt(sir=True, name=m[1]); return {'say': f'Very well, {m[1]}.', 'plain': True}
+    if re.match(LEAD + r'(?:stop|don t|dont|quit) (?:calling|call) me .+ $|' + LEAD + r'(?:stop being (?:a butler|so polite|funny|cheeky|sarcastic)|be serious|drop the (?:sir|manners|act)) $', t): set_opt(sir=False); return {'say': 'OK. I will keep it plain.', 'plain': True}
+    if re.match(LEAD + r'(?:be a butler|(?:turn on )?butler mode|(?:turn on )?sir mode)(?: on)? $', t): set_opt(sir=True); return {'say': f'At your service, {called()}.', 'plain': True}
+def set_opt(**k):
+    with lock: cfg.setdefault('jarvis_opts', {}).update(k); save()
+
+# What "it", "the other one" and "a bit more" mean: the last few things you asked about, for three minutes.
+TOP = {'apps': [], 'many': [], 'adj': None, 'verb': '', 'text': '', 'at': 0}
+def fresh(): return time.time() - TOP['at'] < 180
+def topic(text, say):
+    if not mine(): return
+    m = re.search(r'(?:^|\. )(Opened|Reopened|Closed) ([^.]+)\.', say) or re.search(r'^()(?:Yes, )?(.+?) is (?:at \d+ percent|muted|back on|still open|(?:already )?open)\b', say)
+    n = [x for x in re.split(r', | and ', m[2]) if x][:6] if m else []
+    if n: TOP.update(apps=(n + [x for x in TOP['apps'] if x not in n and fresh()])[:6], many=n if len(n) > 1 else [])
+    t = f' {norm(text)} '; v = re.match(LEAD + r'(open|close|play|launch|start|quit|watch) ', t)
+    if v: TOP['verb'] = v[1]
+    d = 1 if re.search(r' (?:up|louder) ', t) else -1 if re.search(r' (?:down|quieter|softer) ', t) else 0
+    if d and re.search(r' (?:volume|louder|quieter|softer|turn|make|crank) ', t): TOP['adj'] = (n[0] if n else '', d)
+    else: TOP['adj'] = None
+    if not re.search(r' (?:again|more|less) ', t): TOP['text'] = text
+    TOP['at'] = time.time()
+def pick_one(names_, req):
+    """Two things could fit, so ask which."""
+    PEND.update(at=time.time(), kind='pick', opts=[(n, req.replace('{}', n)) for n in names_[:4]]); return {'say': f'{" or ".join(names_[:4])}{", " + called() if sir() else ""}?', 'quick': names_[:4]}
+def refer(text):
+    """Turn a follow-up into a full request. Gives back new words, a question, or None if it isn't one."""
+    if not mine() or not fresh(): return
+    t = re.sub(r'^(?:actually|ok|okay|now|and|then|also|please|can you|could you|just|no|wait|jarvis|hey|sir) (?=\w)', '', norm(text)); t = re.sub(r'^(?:actually|now|and|then|please|can you|just) (?=\w)', '', t); t = re.sub(r' (?:please|now|jarvis|then)$', '', t); a = TOP['apps']; one = a[0] if a else ''
+    it = r'(?:it|that|this|that one|this one|that app|that game)'
+    def app(req): return pick_one(TOP['many'], req) if TOP['many'] else req.replace('{}', one)
+    def loud(): return bool(one) and D() is not HERE and online() and bool(matching(one, sound_apps()))
+    if one and re.fullmatch(rf'(?:close|quit|exit|kill|get rid of) {it}(?: down| again)?', t): return app('close {}')
+    if len(a) > 1 and (m := re.fullmatch(r'(open|close|quit|mute|unmute|launch) the other (?:one|app|game)', t)): return f'{m[1]} {a[1]}'
+    if one and (m := re.fullmatch(rf'is {it} (?:still )?(?:open|running|on|closed)', t)): return f'is {one} open'
+    if one and (m := re.fullmatch(rf'(?:put|move|snap) {it} (?:on|to) (?:the )?(left|right|top|bottom)(?: side| half)?', t)): return app(f'put {{}} on the {m[1]}')
+    if one and (m := re.fullmatch(rf'(maximi[sz]e|minimi[sz]e) {it}', t)): return app(f'{m[1]} {{}}')
+    if one and (m := re.fullmatch(rf'(mute|unmute) {it}', t)) and loud(): return app(f'{m[1]} {{}}')
+    m = re.fullmatch(rf'(?:(?:make|turn) {it} )?(?:a (?:bit|little|lot|tad) )?(quieter|louder|softer|down|up)(?: a (?:bit|little|lot|tad))?(?: more)?', t)
+    if m and (m[1] not in ('down', 'up') or 'turn' in t) and not TOP['adj'] and loud(): return f'turn {one} {"up" if m[1] in ("louder", "up") else "down"}'
+    if m := re.fullmatch(r'(?:still |way |a bit |it s |its |that s |thats |it is )*too (loud|quiet)(?: still)?', t): return f'turn {one if (TOP["adj"] and TOP["adj"][0]) or (not TOP["adj"] and loud()) else "it"} {"down" if m[1] == "loud" else "up"}'
+    if TOP['adj'] and (m := re.fullmatch(r'(?:even |just |turn it |make it )*(?:a (?:bit|little|lot|tad) )?(more|less|again|further|louder|quieter|softer|up|down)(?: again| more| still)?|(?:a )?(?:bit|little|tad)|(?:do )?(?:it|that) again|keep going|too much|too far', t)):
+        x = m[1] or ('less' if t in ('too much', 'too far') else 'more'); d = 1 if x in ('louder', 'up') else -1 if x in ('quieter', 'softer', 'down') else -TOP['adj'][1] if x == 'less' else TOP['adj'][1]; return f'turn {TOP["adj"][0] or "it"} {"up" if d > 0 else "down"}'
+    if not TOP['adj'] and re.fullmatch(r'(?:do )?(?:it |that |the same )?again|same again|do the same again', t) and TOP['text'] and not re.search(r'\b(?:shut|restart|reboot|turn off|sleep|type|send|save|done for|remind|remember)\b', TOP['text'], re.I): return TOP['text']
+    if TOP['verb'] in ('open', 'close', 'launch', 'start', 'quit') and (m := re.fullmatch(r'(?:what about |how about |do )?(.+?)(?: too| as well| also)|(?:what about|how about) (.+)', t)) and find(m[1] or m[2])[0] and not re.match(rf'(?:{VERBS}) ', t): return f'{TOP["verb"]} {m[1] or m[2]}'
+
+# Questions he is waiting on. A quick one ("did you mean...") lasts two minutes, and one about a routine stays until you answer it.
+PEND = {'at': 0, 'kind': '', 'opts': []}
+Y = r'(?:yes|yeah|yep|yup|sure|ok|okay|do it|do that|go ahead|go for it|please do|of course|absolutely|definitely|sounds good|yes i do|i did|correct|that s right|thats right)(?: please| sir| jarvis| do it| i did| do that| thanks)*'
+N = r'(?:no|nope|nah|not now|not today|not right now|later|maybe later|another time|no thanks|no thank you|skip it|leave it|never ?mind|forget it)(?: thanks| thank you| jarvis| not now| not today)*'
+NEV = r'(?:no )?(?:never|never again|never ask(?: me)?(?: (?:that|this))?(?: again)?|stop asking(?: me)?(?: (?:that|this))?|(?:don t|dont) ask(?: me)?(?: (?:that|this))?(?: again)?)'
+def replied(text):
+    if not mine(): return
+    t = re.sub(r'^(?:jarvis|hey jarvis) ', '', norm(text)); live = PEND['opts'] and time.time() - PEND['at'] < 120; o = PEND['opts']
+    if live:
+        PEND['opts'] = []
+        if re.fullmatch(N + '|' + NEV, t): return {'say': 'OK.'}
+        hit = [q for l, q in o if t == norm(l) or t in (f'the {norm(l)}', f'{norm(l)} please')] or [q for l, q in o if len(t) > 2 and set(t.split()) <= set(words(l))]
+        if not hit and PEND['kind'] == 'pick' and (m := re.fullmatch(r'(?:the )?(first|second|third|both|all)(?: one| of them)?', t)):
+            if m[1] in ('both', 'all'): r = [ask(q, True)['say'] for _, q in o]; return {'say': ' '.join(r)}
+            hit = [q for _, q in o][{'first': 0, 'second': 1, 'third': 2}[m[1]]:][:1]
+        if hit or PEND['kind'] == 'mean' and re.fullmatch(Y, t): r = ask(hit[0] if hit else o[0][1], True); topic(hit[0] if hit else o[0][1], r['say']); return r
+    if not cfg.get('question') and re.fullmatch(r'(?:yes|yeah|yep|yes please|go for it|go ahead)(?: jarvis| sir)?', t): return {'say': 'I was not waiting for an answer. What would you like?', 'plain': True}
+    if (q := cfg.get('question')) and (m := re.fullmatch(f'({Y})|({N})|({NEV})', t)): return settle('yes' if m[1] else 'never' if m[3] else 'no')
+def routines(): return cfg.setdefault('routines', [])
+def oclock(m): h, x = divmod(int(m), 60); return f'{h % 12 or 12}{f":{x:02d}" if x else ""} {"am" if h < 12 else "pm"}'
+def question(kind, x):
+    n = listed(x['names']); s = f', {called()}' if opt('sir') else ''
+    text = f'You usually open {n} around {oclock(x["at"])}{ {"week": " on weekdays", "end": " at weekends"}.get(x["days"], "")}. Shall I offer to do that for you{s}?' if kind == 'offer' else f'It is about {oclock(x["at"])}. Shall I open {n}{s}?'
+    with lock: cfg['question'] = {'id': secrets.token_hex(3), 'kind': kind, 'rid': x['id'], 'text': text, 'short': (f'Offer {n} around {oclock(x["at"])} each day?' if kind == 'offer' else f'Shall I open {n}?') + ' Say "Jarvis, yes", "not now" or "never".', 'at': int(time.time()), 'new': True}; save()
+    notify('ask', 'Jarvis has a question for you.', cfg)
+def settle(how):
+    """Your answer to a routine question, by voice or by tapping."""
+    q = cfg.get('question')
+    if not q: return {'say': 'There is nothing waiting for an answer.'}
+    x = next((r for r in routines() if r['id'] == q['rid']), None)
+    with lock:
+        cfg.pop('question', None)
+        if x: x['state'] = 'never' if how == 'never' else 'on' if q['kind'] == 'now' or how == 'yes' else 'later'; x['again'] = time.time() + 14 * 86400
+        save()
+    if how == 'never': return {'say': 'Understood. I will not ask about that again.'}
+    if not x: return {'say': 'OK.'}
+    if q['kind'] == 'offer': return {'say': f'Wonderful. I will ask you around {oclock(x["at"])}.' if how == 'yes' else 'Very well. I will not bring it up for a while.'}
+    if how == 'no': return {'say': 'OK.'}
+    here = D(); ctx.dev = devs[0]
+    try: busy = {norm(a['name']) for a in open_list() if not a['hidden']} if online() else set(); return {'say': start([i for i in x['ids'] if norm(names([i])[0] if names([i]) else '') not in busy] or x['ids'])}
+    finally: ctx.dev = here
+def opened_times():
+    """When each approved app was opened by asking or tapping: {id: {day: minute}}. Read from the log, so turning that off turns this off."""
+    out = {}; apps = devs[0].c.get('apps', []); by = {norm(a['name']): a['id'] for a in apps}
+    for e in mem['log']:
+        if time.time() - e['at'] > 21 * 86400: continue
+        m = re.search(r'(?:^|[.:] )(?:Opened|then opening) ([^.]+)\.', e.get('say', ''))
+        for n in re.split(r', | and ', m[1]) if m else []:
+            if (i := by.get(norm(n))): d = datetime.datetime.fromtimestamp(e['at']); out.setdefault(i, {}).setdefault(d.date(), []).append(d.hour * 60 + d.minute)
+    return out
+def habit():
+    """Apps opened within half an hour of the same time on at least four different days, put together if they go together."""
+    today = datetime.date.today(); got = []; taken = {(i, r['at'] // 90) for r in routines() if r['state'] in ('on', 'never') or r.get('again', 0) > time.time() for i in r['ids']}
+    for i, days in opened_times().items():
+        best = None
+        for c in sorted({m for l in days.values() for m in l}):
+            hit = {d: min(l, key=lambda m: abs(m - c)) for d, l in days.items() if min(abs(m - c) for m in l) <= 30}
+            if len(hit) >= 4 and (today - max(hit)).days <= 3 and (not best or len(hit) > len(best)): best = hit
+        if best: at = round(sorted(best.values())[len(best) // 2] / 15) * 15 % 1440; got.append((i, at, set(best)))
+    got = [g for g in got if (g[0], g[1] // 90) not in taken and (g[0], (g[1] + 45) // 90) not in taken]
+    if not got: return
+    i, at, days = max(got, key=lambda g: len(g[2])); all_ = [g for g in got if abs(g[1] - at) <= 30 and len(g[2] & days) >= 4][:4]; wk = {d.weekday() < 5 for d in days}
+    return {'id': secrets.token_hex(3), 'ids': [g[0] for g in all_], 'names': names([g[0] for g in all_]), 'at': at, 'days': 'all' if len(wk) > 1 or len(days) < 5 else 'week' if wk == {True} else 'end', 'state': 'asked', 'again': time.time() + 14 * 86400}
+def valet():
+    """Looks for routines once an hour, and asks about the ones you said yes to when it is time."""
+    n = 0
+    while True:
+        time.sleep(float(os.environ.get('T_VALET', 60))); n += 1; ctx.dev = devs[0]; ctx.phone = None; now = datetime.datetime.now(); q = cfg.get('question')
+        try:
+            for x in routines():
+                if x['state'] != 'on' or x.get('done') == str(now.date()) or not 0 <= now.hour * 60 + now.minute - x['at'] < 45 or x['days'] == 'week' and now.weekday() > 4 or x['days'] == 'end' and now.weekday() < 5 or PLAY.get('g'): continue
+                have = {norm(a['name']) for a in open_list() if not a['hidden']} if online() else set()
+                with lock: x['done'] = str(now.date()); save()
+                if not all(norm(k) in have for k in x['names']) and (not q or q['kind'] == 'now'): question('now', x); q = cfg['question']
+            if not q and n % 60 == 1 and mem['keep'] and opt('habits') and (x := habit()):
+                with lock: cfg['routines'] = [r for r in routines() if r['state'] in ('on', 'never') or not set(r['ids']) & set(x['ids'])][-20:] + [x]; save()
+                question('offer', x)
+        except (Offline, Refused, ValueError, KeyError, TypeError, IndexError) as e: print(f'Routines: {type(e).__name__}: {e}', flush=True)
+def routine_ask(t):
+    if re.search(r' (?:what are|show|list|tell me|what s|whats)(?: me)?(?: all)? my routines? $', t):
+        l = [x for x in routines() if x['state'] == 'on']; return {'say': 'Your routines: ' + '; '.join(f'{listed(x["names"])} around {oclock(x["at"])}' for x in l) + '.' if l else 'You have no routines yet. I will suggest one when I notice you doing the same thing most days.', 'plain': True}
+    if re.match(LEAD + r'(?:stop|forget|delete|remove|cancel|turn off)(?: all)? (?:my |the )?routines? $', t):
+        with lock: cfg['routines'] = [{**x, 'state': 'never'} for x in routines()]; cfg.pop('question', None); save()
+        return {'say': 'All your routines are off.', 'plain': True}
+
+# The line at the top of Home: a question first, then the newest thing worth knowing.
+FEED = []
+def feed(text, lasts, btn=None): FEED.append({'id': secrets.token_hex(3), 'text': text[:240], 'until': time.time() + lasts, 'btn': btn}); del FEED[:-12]
+def line():
+    if (q := cfg.get('question')): return {'id': q['id'], 'text': q['text'], 'ask': True}
+    now = datetime.datetime.now()
+    if now.hour >= 5 and cfg.get('greeted') != str(now.date()):
+        with lock: cfg['greeted'] = str(now.date()); save()
+        r = [x for x in reminders() if datetime.date.fromtimestamp(x['at']) == now.date()]
+        feed(f'Good {"morning" if now.hour < 12 else "afternoon" if now.hour < 18 else "evening"}{", " + called() if opt("sir") else ""}.' + (f' You have {len(r)} reminder{"s" * (len(r) > 1)} today.' if r else ''), 7200, ('Brief me', {'ask': 'morning briefing'}))
+    x = next((x for x in reversed(FEED) if x['until'] > time.time()), None)
+    return {'id': x['id'], 'text': x['text'], 'btn': x['btn'][0] if x['btn'] else '', 'sheet': (x['btn'][1].get('sheet') or '') if x['btn'] else ''} if x else None
+def line_do(b):
+    i, do_ = str(b.get('id')), b.get('do'); q = cfg.get('question')
+    if do_ in ('yes', 'no', 'never'):
+        if not q or q['id'] != i: raise ValueError('That question has already been answered.')
+        return manner(settle(do_))
+    x = next((x for x in FEED if x['id'] == i), None)
+    if x: FEED.remove(x)
+    if do_ == 'go' and x and x['btn'] and x['btn'][1].get('ask'): return ask(x['btn'][1]['ask'], True)
+    return {'say': ''}
+
+# When he doesn't understand: offer the closest thing he can do, say why not, or keep it for later.
+CAN = ['what song is this', 'who\'s in my call', 'who\'s talking', 'mute me', 'unmute me', 'deafen me', 'undo that', 'reopen what I just closed', 'clip that', 'how\'s my PC', 'how hot is my PC', 'what\'s slowing my PC down', 'what\'s taking up space', 'how much storage do I have left', 'game report', 'how long did I play today', 'next song', 'last song', 'pause the music', 'volume 40', 'turn it up', 'turn it down', 'what\'s open', 'what\'s downloading', 'shut down when my download finishes', 'shut down in 30 minutes', 'cancel the timer', 'done for the night', 'lock my PC', 'what\'s the weather', 'what\'s on tomorrow', 'who\'s on my Minecraft server', 'how many people are playing my game', 'how long is left on my print', 'good morning', 'what are my reminders', 'what are my routines', 'what did I open yesterday', 'switch to my headset', 'switch to my speakers', 'turn on auto quiet', 'turn off auto quiet', 'what time is it', 'open my latest screenshot', 'open Bluetooth settings']
+CANT = [(r' (?:delete|erase|uninstall|wipe|trash|get rid of) ', 'I can\'t delete or uninstall things. I can show you what takes up the most space.', 'Show me', 'what\'s taking up space'), (r' (?:buy|order|purchase|pay for|check ?out) ', 'I can\'t buy or pay for things. That one is yours.', '', ''),
+        (r' (?:send|text|message|dm|email|reply to) (?!to my pc)', 'I can\'t send messages for you. I can open Discord so you can.', 'Open Discord', 'open discord'),
+        (r' (?:call|ring|phone) (?:my )?\w+ $', 'I can\'t make calls. I can open Discord for you.', 'Open Discord', 'open discord'), (r' (?:overclock|undervolt|update (?:my )?(?:drivers?|bios|windows)) ', 'I don\'t change how your PC itself runs, in case it breaks something. I can tell you how it is doing.', 'How\'s my PC', 'how\'s my pc')]
+LOST = ('I did not recognise any of your apps', 'I could not match that')
+def lost(text, r):
+    if not str(r.get('say', '')).startswith(LOST) or not mine(): return r
+    t = f' {norm(text)} '
+    for pat, why, label, req in CANT:
+        if re.search(pat, t):
+            if req and (label != 'Open Discord' or find('discord')[0]): PEND.update(at=time.time(), kind='mean', opts=[(label, req)]); return {'say': why, 'quick': [label]}
+            return {'say': why.split(' I can open Discord')[0], 'plain': True}
+    key = lambda x: set(stem(w) for w in words(x)) - {stem(w) for w in DULL}; k = key(t); best = (0, '')
+    for c in [*CAN, *(p['say'] for p in phrases()), *(f'open {a["name"]}' for a in D().c.get('apps', []))]:
+        o = key(c); both = len(k & o) / max(1, len(o)) * (len(k & o) / max(1, len(k))) ** 0.5; s = max(difflib.SequenceMatcher(None, norm(text), norm(c)).ratio(), 0.55 + 0.4 * both if both > 0.5 else 0)
+        if s > best[0]: best = (s, c)
+    if best[0] >= 0.72 and norm(best[1]) != norm(text): PEND.update(at=time.time(), kind='mean', opts=[(best[1], best[1])]); return {'say': f'I didn\'t quite catch that. Did you mean "{best[1]}"?', 'quick': ['Yes', 'No']}
+    if mem['keep'] and len(t.split()) > 1 and not re.search(SECRET, t, re.I):
+        with lock: mem['missed'] = [x for x in mem.get('missed', []) if norm(x['ask']) != norm(text)][-29:] + [{'at': int(time.time()), 'ask': re.sub(r'\s+', ' ', text).strip()[:200]}]; save_mem()
+    return {**r, 'say': 'I don\'t know how to do that yet. I have put it on your list of things to teach me, under Memory.' if mem['keep'] and len(t.split()) > 1 else r['say']}
+
 # ---- Things Jarvis says without being asked
-NEWS, OPTS = [], {'follow': True, 'speak': True, 'clip': 'auto', 'match': True}
+NEWS, OPTS = [], {'follow': True, 'speak': True, 'clip': 'auto', 'match': True, 'sir': not os.environ.get('PCREMOTE_PLAIN'), 'name': 'sir', 'habits': True}
 def opt(k): return (cfg.get('jarvis_opts') or {}).get(k, OPTS[k])
-def news(say, lasts=600, must=False):
+def news(say, lasts=600, must=False, btn=None):
+    feed(say, max(lasts, 6 * 3600), btn)
     if any(x.get('jarvis') for x in phones()) and (must or opt('speak')): NEWS.append({'say': say[:240], 'until': time.time() + lasts}); del NEWS[:-10]
+def ask_out():
+    """The question on his panel. It says "new" once, so he only says it out loud the first time."""
+    q = cfg.get('question')
+    if not q: return None
+    r = {'id': q['id'], 'text': q['text'], 'short': q.get('short', ''), 'new': bool(q.get('new'))}
+    if q.get('new'):
+        with lock: q['new'] = False; save()
+    return r
 def get_news():
-    got = [x['say'] for x in NEWS if x['until'] > time.time()]; NEWS.clear(); return {'news': got, 'follow': opt('follow'), 'tint': tint()}
+    got = [x['say'] for x in NEWS if x['until'] > time.time()]; NEWS.clear(); return {'news': got, 'follow': opt('follow'), 'tint': tint(), 'question': ask_out()}
 def briefing():
     """ "Good morning": the date, weather, today's calendar, reminders and downloads. Leaves out anything that isn't set up."""
     now = datetime.datetime.now(); out = [f'Good {"morning" if now.hour < 12 else "afternoon" if now.hour < 18 else "evening"}. It is {now.strftime("%A")} {now.day} {now.strftime("%B")}, {clock(now)}.']; n = 0
@@ -1662,7 +1875,7 @@ def jarvis(b):
         with lock: cfg['phones'] = [x for x in phones() if not x.get('jarvis')]; save()
         return newer('jarvis', {'do': 'remove'}, timeout=15)
     if do_ == 'opts':
-        with lock: o = cfg.setdefault('jarvis_opts', {}); o.update({k: b[k] for k in ('follow', 'speak', 'match') if isinstance(b.get(k), bool)}); o.update({'clip': b['clip']} if b.get('clip') in CLIPS else {}); save()
+        with lock: o = cfg.setdefault('jarvis_opts', {}); o.update({k: b[k] for k in ('follow', 'speak', 'match', 'sir', 'habits') if isinstance(b.get(k), bool)}); o.update({'clip': b['clip']} if b.get('clip') in CLIPS else {}); o.update({'name': norm(b['name'])[:20] or 'sir'} if isinstance(b.get('name'), str) else {}); save()
     r = newer('jarvis', {'do': do_, 'on': b.get('on') is True} if do_ in ('deaf', 'quiet', 'blind', 'handsoff') else {'do': 'state'}); return {**r, 'opts': {k: opt(k) for k in OPTS}}
 CLIPS = {'auto': '', 'gamebar': 'Xbox Game Bar', 'nvidia': 'NVIDIA', 'amd': 'AMD', 'medal': 'Medal', 'discord': 'Discord'}
 def jarvis_link(d):
@@ -1891,13 +2104,18 @@ def fix(text):
     return {'say': 'Which one did you want? Say "I meant" and its name.'}
 
 def ask(text, taught=False):
+    r = None if taught else replied(text)
+    if r is not None: return manner(r) if 'say' in r else r
     r = None if taught else fix(text)
     if r is None:
-        r = answer_to(text, taught)
+        f = None if taught else refer(text)
+        if isinstance(f, dict): return f
+        asked_ = text; text = f or text; r = answer_to(text, taught)
+        if not taught: topic(text, str(r.get('say', ''))); r = lost(text, r)
         if not taught: LAST[P().get('id', 'main')] = {'text': text, 'at': time.time(), 'ids': find(text)[0]}
-    if P().get('jarvis') and str(r.get('say', '')).startswith('I could not match that') and D() is devs[0] and len(text.split()) > 2 and can_click(): r = {'say': 'I have not got a quick way to do that. Shall I try it by clicking through?', 'try': text[:400]}
+    if P().get('jarvis') and str(r.get('say', '')).startswith('I don\'t know how to do that yet') and D() is devs[0] and len(text.split()) > 2 and can_click(): r = {'say': 'I have not got a quick way to do that. Shall I try it by clicking through?', 'try': text[:400]}
     if not r.pop('unlogged', False) and not taught and text.strip(): note_down(re.sub(r'\s+', ' ', text).strip(), r.get('say', ''))
-    return r
+    return r if taught else manner(r)
 # ---- Well-known sites, and working out what a half-heard name meant
 SITES = {'gemini': 'gemini.google.com', 'claude': 'claude.ai', 'chatgpt': 'chatgpt.com', 'youtube': 'www.youtube.com', 'youtube music': 'music.youtube.com', 'youtube studio': 'studio.youtube.com', 'netflix': 'www.netflix.com', 'gmail': 'mail.google.com', 'google': 'www.google.com', 'google docs': 'docs.google.com', 'google sheets': 'sheets.google.com', 'google slides': 'slides.google.com',
          'google drive': 'drive.google.com', 'google maps': 'maps.google.com', 'google calendar': 'calendar.google.com', 'google photos': 'photos.google.com', 'google classroom': 'classroom.google.com', 'google translate': 'translate.google.com', 'google earth': 'earth.google.com', 'google meet': 'meet.google.com', 'github': 'github.com', 'reddit': 'www.reddit.com', 'twitch': 'www.twitch.tv',
@@ -2016,7 +2234,8 @@ def do_chores(jobs, taught, home):
     said, asks = [], None
     for x in jobs:
         if home: ctx.dev = home
-        try: r = answer_to(x, taught)
+        try:
+            f = refer(x) if said or asks else None; x = f if isinstance(f, str) else x; r = answer_to(x, taught); topic(x, str(r.get('say', '')))
         except (Offline, Refused, ValueError) as e: r = {'say': str(e)}
         if r.get('confirm') or r.get('choices'):
             if asks: said.append(f'I have not done this yet: {x}.')
@@ -2050,6 +2269,7 @@ def answer_to(text, taught=False):
         if P() is not cfg: return {'say': 'Only the main phone can do that.'}
         if re.search(r' (restart|reboot) ', t): return {'say': 'Restart the server PC?', 'confirm': 'server'}
         return {'say': 'I can only restart the server PC, because everything else runs through it.'}
+    if mine() and (r := manners_ask(t) or routine_ask(t)): return r
     if mine() and (r := remind(text)): return r
     if re.search(r' (?:morning briefing|brief me|briefing|start my day|what s my day(?: look)?|whats my day) ', t) or re.match(r' (?:good )?(?:morning|good afternoon|good evening)(?: \w+)? $', t): return briefing()
     if mine() and not taught and (r := memory_ask(text)): return r
@@ -2081,8 +2301,8 @@ def shut(what):
     for a in todo:
         if not a['hidden']: close_id(a['id'])
     left = {}
-    for _ in range(6 if todo else 0):
-        time.sleep(0.5); left = {a['id']: a for a in open_list()}
+    for wait in (0.12, 0.2, 0.3, 0.5, 0.6, 0.6, 0.7) if todo else ():
+        time.sleep(wait); left = {a['id']: a for a in open_list()}
         if not any(a['id'] in left and not left[a['id']]['hidden'] for a in todo): break
     for a in todo: (closed if a['id'] not in left else back if left[a['id']]['hidden'] else still).append(a)
     j = lambda l: ' and '.join(a['name'] for a in l); say = []
@@ -2439,6 +2659,7 @@ def settings(b):
 # The page may only talk to this server and never load anything from elsewhere.
 CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src blob: data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
+PAGE = {}
 class H(http.server.BaseHTTPRequestHandler):
     timeout = 10
     def log_message(self, *a): pass
@@ -2446,6 +2667,14 @@ class H(http.server.BaseHTTPRequestHandler):
         b = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
         for k, v in (('Content-Type', kind if kind.startswith('image') else kind + '; charset=utf-8'), ('Content-Length', str(len(b))), ('Cache-Control', 'no-store'), ('X-Frame-Options', 'DENY'), ('Referrer-Policy', 'no-referrer'), ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', CSP)): self.send_header(k, v)
+        self.end_headers(); self.wfile.write(b)
+    def page(self):
+        """The app itself. Sent small, and not at all if this phone already has the same one."""
+        f = os.path.join(DIR, 'page.html'); at = os.stat(f).st_mtime_ns
+        if PAGE.get('at') != at: b = open(f, 'rb').read(); PAGE.update(at=at, raw=b, zip=gzip.compress(b, 9), tag='"' + hashlib.sha256(b).hexdigest()[:20] + '"')
+        z = 'gzip' in self.headers.get('Accept-Encoding', ''); same = self.headers.get('If-None-Match', '').replace('W/', '') == PAGE['tag']; b = b'' if same else PAGE['zip' if z else 'raw']
+        self.send_response(304 if same else 200)
+        for k, v in (('Content-Type', 'text/html; charset=utf-8'), ('Cache-Control', 'no-cache'), ('ETag', PAGE['tag']), ('Vary', 'Accept-Encoding'), ('X-Frame-Options', 'DENY'), ('Referrer-Policy', 'no-referrer'), ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', CSP), *([] if same else [('Content-Length', str(len(b)))] + ([('Content-Encoding', 'gzip')] if z else []))): self.send_header(k, v)
         self.end_headers(); self.wfile.write(b)
     def ok(self, need=True):
         if not any(ipaddress.ip_address(self.client_address[0]) in n for n in NETS): self.out(403, {'error': 'Not allowed'}); return False
@@ -2467,13 +2696,13 @@ class H(http.server.BaseHTTPRequestHandler):
         return True
     def do_GET(self):
         p = self.path.split('?')[0]
-        if p == '/': return self.ok(False) and self.out(200, open(os.path.join(DIR, 'page.html'), 'rb').read(), 'text/html')
+        if p == '/': return self.ok(False) and self.page()
         if p == '/icon.png': return self.ok(False) and self.out(200, open(os.path.join(DIR, 'icon.png'), 'rb').read(), 'image/png')
         if not self.ok(): return
         if p != '/api/status': return self.out(404, {'error': 'Not found'})
         if not self.pick(): return
         d, own = D().seen['data'] or {}, P() is cfg
-        self.out(200, {'owner': own, 'smart': bool(cfg.get('smart')) if own else False, 'name': D().name, 'device': D().c['id'], 'devices': [{'id': d.c['id'], 'name': d.name, 'online': d.seen['data'] is not None} for d in devs if allowed(d)], 'paused': d.get('paused'), 'screen': d.get('screen', False), 'timer': max(0, int(D().timer - time.time())) if D().timer else 0, 'links': {k: bool(link(k)) for k in LINKS}, 'phrases': phrases() if own else [], 'about': cfg.get('about', '') if own else '', 'online': bool(d), 'version': VERSION, 'main_version': d.get('version'), 'loading': loading() if D() is devs[0] and 'loading' in d else None, 'after': D().after, 'updateFailed': number('update-failed') or d.get('updateFailed', 0), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': D().c.get('apps', []), 'groups': D().c.get('groups', []),
+        self.out(200, {'line': line() if own else None, 'owner': own, 'smart': bool(cfg.get('smart')) if own else False, 'name': D().name, 'device': D().c['id'], 'devices': [{'id': d.c['id'], 'name': d.name, 'online': d.seen['data'] is not None} for d in devs if allowed(d)], 'paused': d.get('paused'), 'screen': d.get('screen', False), 'timer': max(0, int(D().timer - time.time())) if D().timer else 0, 'links': {k: bool(link(k)) for k in LINKS}, 'phrases': phrases() if own else [], 'about': cfg.get('about', '') if own else '', 'online': bool(d), 'version': VERSION, 'main_version': d.get('version'), 'loading': loading() if D() is devs[0] and 'loading' in d else None, 'after': D().after, 'updateFailed': number('update-failed') or d.get('updateFailed', 0), 'pending': d.get('pending'), 'volume': d.get('volume'), 'night': d.get('night'), 'pin': d.get('pin'), 'apps': D().c.get('apps', []), 'groups': D().c.get('groups', []),
                        'job': dict(D().job), 'server': stats(), 'settings': {'ip': D().c['main_ip'] if own else '', 'mac': D().c.get('main_mac', '') if own else '', 'nicknames': D().c.get('nicknames', {}) if own else {}, 'alerts': bool(P().get('alerts')), 'dlalert': wants('dl', P()), 'auto': bool(cfg.get('auto_update')), 'yt': bool(cfg.get('yt_key')), 'topic': P()['ntfy'], 'ai': ', then '.join(dict.fromkeys(p['name'] for p in providers()))}})
     def do_POST(self):
         if not self.ok() or not self.pick(): return
@@ -2508,7 +2737,13 @@ class H(http.server.BaseHTTPRequestHandler):
                 except (Offline, Refused, ValueError) as e: r = {'say': str(e)}  # so Siri can read it out
             elif p == '/api/updatecheck': r = update_info(bool(b.get('fresh')))
             elif p == '/api/update': r = {'say': update()}
-            elif p == '/api/launch': r = {'say': start(list(b.get('apps', [])))}
+            elif p == '/api/launch':
+                r = {'say': start(list(b.get('apps', [])))}; topic('open', r['say'])
+                if D() is devs[0]: note_down('Tapped a launch button', r['say'])
+                r = manner(r)
+            elif p == '/api/line':
+                if not mine(): raise ValueError('Bad request')
+                r = line_do(b)
             elif p == '/api/wake': r = {'say': start([])}
             elif p == '/api/action':
                 a = str(b.get('action')); m = re.fullmatch(r'timer:(\d{1,3})', a)
@@ -2595,5 +2830,6 @@ elif __name__ == '__main__':
     threading.Thread(target=tick, daemon=True).start()
     threading.Thread(target=watching, daemon=True).start()
     threading.Thread(target=nurse, daemon=True).start()
+    threading.Thread(target=valet, daemon=True).start()
     threading.Thread(target=watch_server, daemon=True).start()
     http.server.ThreadingHTTPServer(('0.0.0.0', PORT), H).serve_forever()

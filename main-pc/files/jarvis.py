@@ -76,7 +76,7 @@ def tidy(heard, woke=False):
         for x in (MINE, SOFT):
             if x and re.search(x, t, re.I): t = re.sub(x + r'[\s,.!?-]*', '', t, count=1, flags=re.I); break
     if woke: t = re.sub(r'^.{0,60}?\b' + NAME + r'\b[\s,.!?-]*', '', t, flags=re.I)  # anything said just before his name
-    if woke: t = re.sub(r'^\W*(?:arvis|rvis|vis|this|us|yes|is|his|service|the best|of us|office|ves|s)[,.!?]+\s*', '', t, flags=re.I)  # the tail of the wake word
+    if woke: t = re.sub(r'^\W*(?:arvis|rvis|vis|this|us|yes(?=[,.!?]+\s*\w)(?![,.!?]+\s*(?:please|do|go|sir|sure|thanks|thank|that|of course)\b)|is|his|service|the best|of us|office|ves|s)[,.!?]+\s*', '', t, flags=re.I)  # the tail of the wake word
     # Say "VC one" and it is written "VC One"; your channels are usually "VC1".
     t = re.sub(r'\b(v ?c|voice chat|voice channel) (one|two|three|four|five|1|2|3|4|5)\b', lambda m: 'VC' + {'one': '1', 'two': '2', 'three': '3', 'four': '4', 'five': '5'}.get(m[2].lower(), m[2]), t, flags=re.I)
     t = re.sub(r'\bper cent\b', 'percent', t)
@@ -85,6 +85,7 @@ def tidy(heard, woke=False):
     return t.strip()
 YES = r'\b(yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|go for it|please do|confirm|correct|affirmative|of course|absolutely)\b'
 NO = r'\b(no|nope|nah|don\'?t|do not|stop|cancel|never ?mind|leave it|wait|not now|negative)\b'
+ANSWER = r'\W*(?:jarvis\W+)?(?:yes|yeah|yep|yup|sure|ok|okay|no|nope|nah|not (?:now|today)|later|maybe later|never|go ahead|go for it|do it|please do|skip it|no thanks?|(?:don.?t|stop) ask\w*)\b[\w\s,.!\']{0,30}'
 def yes_no(t):
     t = t.lower()
     return False if re.search(NO, t) else True if re.search(YES, t) else None
@@ -310,7 +311,7 @@ class Stage:
         self.tint(None); self.ev, self.cache, self.base, self.said, self.since, self.at = threading.Event(), {}, {}, '', 0.0, (0, 0)
         if WIN: self.window()
         self.size(k or 1.0)
-    def show(self, mode, text=''): self.text = text; self.mode = mode; self.ev.set()
+    def show(self, mode, text=''): self.text = text; self.mode = mode; self.since = time.time(); self.ev.set()
     def hide(self): self.mode = ''
     def tint(self, t):
         """Match the theme on the phone: [panel, accent, 1 if it is a light one]. Anything odd means the usual colours."""
@@ -341,6 +342,7 @@ class Stage:
             q = np.exp(-(i - ((t * 26) % (self.N + 14) - 7)) ** 2 / 9); h = h + q * 0.5; lit = np.clip(q * 1.6 - 0.2, 0, 1)
         elif self.mode == 'talk':  # grows out from the middle
             reach = 5 + 17 * self.loud; lit = np.clip(reach - d + 1, 0, 1); h = h + lit * (0.16 + 0.46 * self.loud) * (1 - d / (reach + 6)) * (0.75 + 0.25 * noise)
+        elif self.mode == 'ask': lit = np.clip(4.0 - d, 0, 1); h = h + lit * 0.3 * (1 - d / 5)  # waiting for you, and still
         else: h = h + noise * (0.05 + 0.95 * self.loud) * np.exp(-d * d / 150) * 1.2  # follows your voice
         if self.mode != 'think': h[mid] = max(h[mid], 0.8); lit[mid] = 1
         return np.clip(h, 0, 1), lit
@@ -447,7 +449,8 @@ class Stage:
                 if now == self.t0 or int(now * 2) != int((now - 0.04) * 2): self.u.SetWindowPos(self.hw, -1, 0, 0, 0, 0, 0x1 | 0x2 | 0x10)
                 if not ok and not bad: bad = True; log('window: Windows did not draw it')
                 if self.out and now - self.out > 0.3: self.on = False; self.u.ShowWindow(self.hw, 0); continue
-                time.sleep(max(0.012, 0.033 - (time.time() - now)))
+                if self.mode == 'ask' and now - max(self.t0, self.since) > 1.5: self.ev.clear(); self.ev.wait(0.5)  # nothing moves while he waits, so hardly draw
+                else: time.sleep(max(0.012, 0.033 - (time.time() - now)))
             except Exception as e:
                 if not bad: bad = True; log(f'window: {type(e).__name__}: {e}')
                 time.sleep(0.2)
@@ -499,11 +502,12 @@ FIXES = r"^\W*(?:(?:no|nah|nope|wait|sorry|oops|actually)\W+)*(?:i (?:meant|mean
 EARLY = r"\W*(?:open|launch|load up|start up)(?: up)? \w[\w' .&-]{1,40}\W*"
 class Cut(Exception):
     """You said his name while he was talking."""
+HELLO = ('Yes, sir?', 'Sir?', 'At your service.', 'How can I help?')
 class Jarvis:
     cut = ahead = None; halt = threading.Event()
     def __init__(self, orb):
         self.orb, self.pressed, self.quit, self.busy = orb, threading.Event(), threading.Event(), False
-        self.news, self.follow, self.worn = [], True, None
+        self.news, self.follow, self.worn, self.q, self.fresh = [], True, None, None, False
         self.server, self.ears, self.voice = Server(), Ears(), Voice(); self.mic, self.speaker = Mic(), Speaker(self.voice.rate)
     def level(self, v): self.orb.level = max(self.orb.level, v)
     def talk(self, text):
@@ -639,10 +643,12 @@ class Jarvis:
         self.mic.open(); self.mic.flush(); self.speaker.chime(); time.sleep(0.2); self.mic.flush(); return self.hear(first=6.0)
     def turn(self, head=None):
         self.ahead = None; text = tidy(self.hear(head, 5.0 if head is None else 2.2, True), head is not None)
+        if not self.q and re.fullmatch(r'\W*yes\W*', text, re.I): text = ''  # his own name, half heard
         if not text:  # just "Jarvis" with nothing after it
             if head is None: return
-            self.talk('Yes, sir?'); text = tidy(self.answer())
+            self.talk(HELLO[int(time.time()) % len(HELLO)]); text = tidy(self.answer())
             if not text: return
+        if self.q and re.fullmatch(ANSWER, text, re.I): self.ahead = None; self.do(text); return True
         if re.fullmatch(r'\W*(never ?mind|cancel|stop|nothing|forget it|go away|no thanks?)\W*', text, re.I): return
         if not self.finish(text): self.do(text)
         return True
@@ -662,7 +668,9 @@ class Jarvis:
         """After an answer he listens a little longer, so you can carry on without his name. Anything that isn't clearly for him is ignored."""
         for _ in range(8):
             if not self.follow or self.quit.is_set() or self.speaker.stop.is_set(): return
-            self.mic.open(); time.sleep(0.25); self.mic.flush(); text = tidy(self.hear(first=5.0), True)
+            self.mic.open(); time.sleep(0.25); self.mic.flush(); text = tidy(self.hear(first=5.0))
+            if self.q and text and re.fullmatch(ANSWER, text, re.I): self.do(text); continue
+            text = tidy(text, True)
             if text and re.search(FIXES, text, re.I): self.do(text); continue
             if not text or re.match(r"^\W*(?:no|nope|nah|nothing|thanks|thank you|that's (?:all|it)|all good|cheers|never ?mind|bye|good ?night$)\b", text, re.I) or not re.search(MORE, text, re.I): return
             self.do(text)
@@ -670,12 +678,26 @@ class Jarvis:
         """Something to say without being asked, such as a reminder."""
         while self.news and not self.pressed.is_set():
             x = self.news.pop(0); self.mic.close(); self.orb.show('talk', x[:92]); self.speaker.chime(); time.sleep(0.45); self.talk(x)
+    def rest(self):
+        """Put the panel away, unless he is waiting for an answer. Then the question stays up until you give one."""
+        if self.q: self.orb.show('ask', self.q['short'])
+        else: self.orb.hide()
+    def wonder(self):
+        """Ask a question about a routine. He only opens the microphone for the answer if he is allowed to listen for his name."""
+        self.fresh = False; self.mic.close(); self.speaker.chime(); time.sleep(0.45); self.talk(self.q['text'])
+        if not os.path.exists(WAKE) or not self.q: return
+        a = tidy(self.answer())
+        if a and self.q: self.do(a)
     def fetch(self):
         """Ask the server for news every few seconds."""
         wait = 4
         while not self.quit.wait(wait):
             r = self.server.post('news', {}, timeout=10); wait = 4 if 'news' in r else 20
             if isinstance(r.get('news'), list): self.news += [str(x)[:240] for x in r['news']]; self.follow = r.get('follow') is not False
+            if 'question' in r:
+                x, old = r['question'], self.q; self.q = {'id': str(x.get('id')), 'text': str(x.get('text'))[:240], 'short': str(x.get('short') or x.get('text'))[:120]} if isinstance(x, dict) and x.get('text') else None
+                if self.q and x.get('new'): self.fresh = True
+                if (self.q or {}).get('id') != (old or {}).get('id') and not self.busy and not self.fresh: self.rest()
             if 'tint' in r and r['tint'] != self.worn: self.worn = r['tint']; self.orb.tint(self.worn)
     def reply(self, r, depth=0):
         say = str(r.get('say') or r.get('error') or 'Done.')
@@ -684,6 +706,10 @@ class Jarvis:
             x = pick(self.answer(), c)
             return self.reply(self.server.post('choice', {'do': x['do'], 'name': x['name']}), depth + 1) if x else self.talk('Left it alone.')
         self.talk(say)
+        if r.get('quick') and depth < 3:
+            a = tidy(self.answer())
+            if a: self.orb.show('think', a); return self.reply(self.server.post('ask', {'text': a}), depth + 1)
+            return
         if r.get('try') and depth < 2: return self.work(r['try'], 'do') if yes_no(self.answer()) else self.talk('Left it alone.')
         if r.get('confirm') and depth < 2:
             if r['confirm'] == 'server': return self.talk('That one needs your phone.')
@@ -701,6 +727,7 @@ class Jarvis:
                 self.halt.clear()
                 if self.cut is not None: head, self.cut = self.cut, None; self.busy = True; self.orb.show('listen'); self.mic.open(); self.turn(head) and self.more()
                 elif self.news: self.busy = True; self.tell()
+                elif self.fresh and self.q: self.busy = True; self.wonder()
                 elif os.path.exists(TEACH): self.busy = True; self.teach()
                 elif self.pressed.is_set():
                     self.pressed.clear(); self.busy = True; self.orb.show('listen'); self.mic.open(); self.mic.flush(); self.speaker.chime(); time.sleep(0.2); self.mic.flush(); self.turn() and self.more()
@@ -726,7 +753,7 @@ class Jarvis:
                 if self.busy: self.orb.show('talk', 'My microphone or speakers had a problem.'); time.sleep(2)
                 state('ready, but he can\'t use a microphone'); self.quit.wait(wait); wait = min(60, wait * 2)
             finally:
-                if self.busy and self.cut is None: self.busy = False; self.orb.hide(); ring = []; self.ears.fresh(); self.mic.flush()
+                if self.busy and self.cut is None: self.busy = False; self.rest(); ring = []; self.ears.fresh(); self.mic.flush()
         self.mic.close()
 
 def hotkey(j):
