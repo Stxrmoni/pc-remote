@@ -166,11 +166,16 @@ class Mic:
     def flush(self):
         while not self.q.empty(): self.q.get_nowait()
 
-def listen(ears, mic, head=None, first=5.0, most=20.0, pause=0.9, show=lambda v: None, enough=None, early=None):
+def hushed(got):
+    """Really quiet for the last third of a second, compared with how loud you were. The speech detector alone can blink in the middle of a word."""
+    a = np.concatenate(got[-60:]); n = RATE // 20; a = a[len(a) % n:]
+    if len(a) < n * 10: return False
+    f = np.sqrt((a.reshape(-1, n) ** 2).mean(1)); return float(f[-6:].max()) < 0.22 * float(np.percentile(f, 90))
+def listen(ears, mic, head=None, first=5.0, most=20.0, pause=0.9, show=lambda v: None, enough=None, done=None, drop=None):
     """Record until you stop talking. Returns the sound, or None if nobody spoke."""
     got, spoke, maybe, quiet, t = ([head] if head is not None and len(head) else []), False, False, 0.0, 0.0; ears.vad.reset()
     lead = 0.9 if head is not None else 0  # the end of "Jarvis" itself does not count as you talking
-    checked = began = False
+    need, looked, checked, dropped = pause, False, 0.0, False  # how long a silence to wait for. "done" shortens it once it sounds like you have finished
     dead = 0
     while t < most:
         a = mic.read()
@@ -181,16 +186,19 @@ def listen(ears, mic, head=None, first=5.0, most=20.0, pause=0.9, show=lambda v:
         dead = 0; got.append(a); t += len(a) / RATE; ears.vad.accept_waveform(a); show(float(np.sqrt((a ** 2).mean())))
         while not ears.vad.empty(): ears.vad.pop()
         if ears.vad.is_speech_detected():
-            quiet = 0
+            quiet, need, looked = 0, pause, False
             if t > lead: spoke = True
             elif t > 0.05: maybe = True  # a very short request, like "Jarvis, lock"
         else: quiet += len(a) / RATE
-        if early and spoke and 0.35 <= quiet < pause and not began: began = True; early(np.concatenate(got))
-        if spoke and quiet >= pause or maybe and quiet >= pause + 0.4: break
+        if done and spoke and quiet >= 0.1 and not looked and hushed(got): looked = True; need = min(pause, done(np.concatenate(got)))
+        if drop and spoke and t >= 3.5 and not dropped:
+            dropped = True
+            if drop(np.concatenate(got)): return None
+        if spoke and quiet >= need or maybe and quiet >= pause + 0.4: break
         # His name is noticed about a second late, so a short request can be over already.
-        if enough and not spoke and not checked and quiet >= pause:
-            checked = True
-            if enough(np.concatenate(got)): return np.concatenate(got)
+        if enough and not spoke and (checked < 0.3 <= quiet and hushed(got) or checked < pause <= quiet):
+            checked = quiet
+            if enough(np.concatenate(got), quiet >= pause): return np.concatenate(got)
         if not spoke and t >= first: return None
     return np.concatenate(got) if spoke or maybe else None
 
@@ -499,6 +507,20 @@ GUIDE = r"\b(?:show me how|walk me through|guide me|step by step|teach me how|he
 WORK = r"^\W*(?:(?:and|also|then|now|ok|okay|please|can you|could you|just|jarvis)\W+)*(?:click|press|tap|hit|select|scroll|fill (?:in|out)|tick|untick|go back|(?:use|do) (?:this|the|my) (?:app|page|window|site|website)\b|do (?:this|it) for me|on (?:this|the) (?:page|site|window|app)|in (?:this|the) (?:page|site|window|app))\b|\b(?:and|then) (?:click|press|tap|scroll|fill in|select)\b"
 WATCHES = r"\b(?:(?:tell|let|warn|alert|notify) me(?: know)? (?:when|once|as soon as|if)|stop watching|(?:watch|keep an eye on) (?:this|that|it|the (?:screen|window|page)))\b"
 FIXES = r"^\W*(?:(?:no|nah|nope|wait|sorry|oops|actually)\W+)*(?:i (?:meant|mean|said)|not that|wrong (?:one|app)|(?:the )?other one)\b"
+# How long to wait after you stop, on top of the quarter second it takes to notice. Words that nearly always have more after them get the full wait.
+UNDONE = r"\b(?:and|then|also|plus|or|but|um+|uh+|to|the|a|an|my|your|his|her|with|for|of|at|in|on|by|from|as|is|are|was|if|when|than|about|into|open|play|close|launch|start|set|make|put|move|find|search|google|what|how|who|where|why|which|can|could|would|i|you|it s|percent of|turn|volume|shut)\W*$|,\W*$"
+WORDY = r"^\W*(?:(?:please|can you|could you|and|then|also)\W+)*(?:type|write|note|make a note|remember|remind|search|google|look up|find|teach|when|if|every|save this|i\b|tell me about|explain)\b"
+def unfinished(t): return bool(re.search(TAIL, t, re.I)) and not re.search(r'\b(?:what|which|is|are)\b.*\bopen\W*$', t, re.I)  # "what is open?" is all of it
+def wait_for(t, asked=False):
+    if len(t.split()) > 2 and t.rstrip().endswith('?') and not re.match(r'\W*(?:can|could|would|will) you\b', t, re.I): return 0.1
+    t = re.sub(r'[.?!\s]+$', '', t)
+    if not t or re.search(UNDONE, t, re.I) or re.match(WORDY, t, re.I): return 0.9
+    p = r"^\W*(?:(?:please|can you|could you|now|ok|okay|actually)\W+)*"
+    if re.match(p + r'(?:open|launch|start|load)\b', t, re.I): return 0.6  # these start straight away, so only his reply waits in case of an "and"
+    if re.match(p + r'(?:click|press|scroll|tap|select|hit|go to|walk|show me)\b', t, re.I): return 0.5  # often several steps
+    if re.match(p + r'(?:close|quit|play|join)\b', t, re.I): return 0.3
+    if re.match(ANSWER, t, re.I) or re.search(MORE, t, re.I) or re.match(p + r'(?:clip|undo|deafen|undeafen|un ?mute|mute|good|call|game|gaming|show|how|who|save|switch|use|reopen|done)\b', t, re.I): return 0.1
+    return 0.3 if asked else 0.9  # not something he knows, so it may be half a word
 EARLY = r"\W*(?:open|launch|load up|start up)(?: up)? \w[\w' .&-]{1,40}\W*"
 class Cut(Exception):
     """You said his name while he was talking."""
@@ -523,14 +545,22 @@ class Jarvis:
             over.set()
             if ear: ear.join(5)
         if self.cut is not None: raise Cut()
-    def hear(self, head=None, first=5.0, early=False):
+    def hear(self, head=None, first=5.0, early=False, most=20.0, drop=None):
         """What you said. If it ends with "and" or a comma, he waits for the rest."""
-        text = ''
+        text, got = '', [0, '']
+        def words(a):
+            if got[0] != len(a): got[:] = len(a), self.ears.words(a)
+            return got[1]
+        def done(a):
+            t = tidy(words(a), head is not None and not text)
+            if early and not text: self.early(t)
+            return wait_for(t, head is None and not early)
+        def enough(a, sure): t = tidy(words(a), True); return t and (sure or wait_for(t) < 0.9)
         for n in range(4):
-            self.orb.show('listen', text); a = listen(self.ears, self.mic, None if n else head, 3.0 if n else first, show=self.level, enough=None if n or head is None else lambda x: tidy(self.ears.words(x), True), early=self.early if early and not n else None)
+            self.orb.show('listen', text); a = listen(self.ears, self.mic, None if n else head, 3.0 if n else first, most, show=self.level, enough=None if n or head is None else enough, done=done, drop=drop and (lambda a: drop(words(a))))
             if a is None: break
-            text = (text + ' ' + self.ears.words(a)).strip()
-            if not re.search(TAIL, text, re.I): break
+            text = (text + ' ' + words(a)).strip()
+            if not unfinished(text): break
         if text: self.orb.show('think', text)
         return text
     # -- Being cut off, and working inside apps
@@ -603,10 +633,9 @@ class Jarvis:
         while time.time() < end and not self.pressed.is_set() and not self.halt.is_set():
             if WIN and ctypes.windll.user32.GetAsyncKeyState(1) & 0x8000: time.sleep(0.25); return
             time.sleep(0.03)
-    def early(self, a):
+    def early(self, t):
         """You paused after "open Siege": start on it now, and keep listening in case there is more."""
         if self.ahead: return
-        t = tidy(self.ears.words(a), True)
         if not re.fullmatch(EARLY, t, re.I) or re.search(TAIL, t, re.I) or re.search(r'\b(?:left|right|and|then|when|if|on|in|at|to|with|not|don.?t|screen|side)\b', t, re.I): return
         box = {}; w = threading.Thread(target=lambda: box.update(r=self.server.post('ask', {'text': t})), daemon=True); w.start(); self.ahead = (t, w, box); self.orb.show('listen', t)
     def finish(self, text):
@@ -668,7 +697,7 @@ class Jarvis:
         """After an answer he listens a little longer, so you can carry on without his name. Anything that isn't clearly for him is ignored."""
         for _ in range(8):
             if not self.follow or self.quit.is_set() or self.speaker.stop.is_set(): return
-            self.mic.open(); time.sleep(0.25); self.mic.flush(); text = tidy(self.hear(first=5.0))
+            self.mic.open(); time.sleep(0.25); self.mic.flush(); text = tidy(self.hear(first=2.5, most=12.0, drop=lambda x: not any(re.search(p, tidy(x, True), re.I) for p in (MORE, FIXES, ANSWER))))
             if self.q and text and re.fullmatch(ANSWER, text, re.I): self.do(text); continue
             text = tidy(text, True)
             if text and re.search(FIXES, text, re.I): self.do(text); continue

@@ -1,12 +1,8 @@
 {
- "version": 23,
+ "version": 24,
  "notes": [
-  "Jarvis has manners. He calls you sir now and then, and stops repeating himself. Say 'call me' and a name to change it, or 'be serious' to turn it off",
-  "Follow-ups work: open Siege, then 'make it quieter', 'a bit more', 'close it'",
-  "When he isn't sure he offers the closest thing he can do, and keeps a list of what to teach him under Memory",
-  "The newest thing worth knowing shows at the top of Home. Swipe it away",
-  "He notices apps you open at the same time most days and offers to help. The question stays until you say yes, not now or never",
-  "Faster: your PC reacts to a tap straight away instead of checking now and then, and the app opens with your buttons already there"
+  "Jarvis acts about twice as fast after you stop talking. If it sounds like you have more to say, he still waits",
+  "After an answer he listens for about 2.5 seconds instead of 5, and ignores people talking nearby sooner"
  ],
  "main": {
   "helper.ps1": "1ca08004b06c0f0bb5e784256f4dfbd4534ae1b940fc1186246dbcc7d2c37bd0",
@@ -17,16 +13,16 @@
   "pair.ps1": "25413361a1001a32329f6327479c892bfba25b0582a0febb13f7d7a1056159a1",
   "pair-template.html": "7edcb06b94adc53ae34e459d44dd12a54bb155969880e65e3a2b66167ee0bea4",
   "pin.ps1": "23c6f15874737ece7b8ae9dee3c45062ff6197764e2f2bb472b30a549150951c",
-  "version.txt": "076320a2a08267b4c026d06573bba408ea68841e73cdc20e62cce59de165ece3"
+  "version.txt": "68ca3fba3b7e864770cb61aeb306d4bd4354b68ab4dd38450860c5d823e42a53"
  },
  "server": {
   "server.py": "09f9aaba795c7e028eca29c117d71062c6b01ff336f4087e93690a70f1147db2",
   "page.html": "cf286fa75d4e0cbff23ccf14fb86d453ac15761dbf95bb85d98c9b4da75be739",
   "icon.png": "b3656a1910640b31478b02f52c246a74464e6312cd34e13f0d44dd169c69b759",
-  "version.txt": "076320a2a08267b4c026d06573bba408ea68841e73cdc20e62cce59de165ece3"
+  "version.txt": "68ca3fba3b7e864770cb61aeb306d4bd4354b68ab4dd38450860c5d823e42a53"
  },
  "extra": {
-  "jarvis.py": "8f7c24851b1ef115c3246b69c5cbcef965eab184ee7dfb17b45b96a65f130676",
+  "jarvis.py": "fb5d7e2b14c1e0de08e70040edd9c0d574d690204530b874c7f5422c5cb3ff03",
   "jarvis-setup.ps1": "ee2474a82914a4fbe6fb9ceeca47329ec0c0c96812924e62efc0262a5161d63d",
   "jarvis-requirements.txt": "9f6389a34b62267dbee0f57da91bda55f8e102e3d1aca5c098655960eee51013"
  }
