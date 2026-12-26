@@ -1228,6 +1228,89 @@ function Close-App([string]$id, [bool]$force) {
   if ($force) { Log "closed $($a.name) (forced)"; Tell "$($a.name) was closed from a phone." } else { Log "asked $($a.name) to close"; Tell "A phone asked $($a.name) to close." }
   @{ ok=$true; name=$a.name }
 }
+# ---- PC to phone. Looks in the folders you ticked and sends copies. It opens files for reading only, and has no way to change, move or delete one.
+$GiveCode = @'
+using System; using System.Collections.Generic; using System.IO; using System.Net.Sockets; using System.Text; using System.Threading;
+namespace PCR {
+  public class Out1 { public string path, place; public long size; public DateTime at; }
+  public static class Give {
+    static readonly string[] Skip = { ".tmp", ".crdownload", ".part", ".opdownload", ".partial", ".ini", ".lnk", ".url", ".db" }; public static int Busy;
+    // Newest files first. Skips hidden ones, unfinished downloads and files that are only in the cloud.
+    public static List<Out1> Newest(string[] places, string[] words, int max, int ms) {
+      List<Out1> l = new List<Out1>(); DateTime stop = DateTime.UtcNow.AddMilliseconds(ms); HashSet<string> had = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+      foreach (string pl in places) {
+        string[] p = pl.Split(new char[] { '|' }, 3); int deep = int.Parse(p[1]); Queue<KeyValuePair<string, int>> q = new Queue<KeyValuePair<string, int>>(); q.Enqueue(new KeyValuePair<string, int>(p[2], 0));
+        while (q.Count > 0 && DateTime.UtcNow < stop) { KeyValuePair<string, int> d = q.Dequeue(); if (!had.Add(d.Key)) continue;
+          try { foreach (FileSystemInfo f in new DirectoryInfo(d.Key).EnumerateFileSystemInfos()) { int a = (int)f.Attributes; if ((a & 6) != 0 || f.Name.StartsWith("~$") || f.Name.StartsWith(".")) continue;
+            if ((a & 0x10) != 0) { if ((a & 0x400) == 0 && d.Value < deep && f.Name != "From phone") q.Enqueue(new KeyValuePair<string, int>(f.FullName, d.Value + 1)); continue; }
+            if ((a & 0x401000) != 0 || Array.IndexOf(Skip, f.Extension.ToLower()) >= 0) continue; long z = ((FileInfo)f).Length; if (z == 0) continue;
+            string n = f.Name.ToLower(); bool ok = true; foreach (string w in words) if (n.IndexOf(w, StringComparison.Ordinal) < 0) ok = false; if (!ok) continue;
+            Out1 o = new Out1(); o.path = f.FullName; o.place = p[0]; o.size = z; o.at = f.LastWriteTimeUtc > f.CreationTimeUtc ? f.LastWriteTimeUtc : f.CreationTimeUtc; l.Add(o); } } catch { } }
+      }
+      l.Sort(delegate(Out1 a, Out1 b) { return b.at.CompareTo(a.at); }); if (l.Count > max) l.RemoveRange(max, l.Count - max); return l;
+    }
+    public static void Say(NetworkStream s, string head, byte[] b) { byte[] h = Encoding.ASCII.GetBytes(head + "Connection: close\r\n\r\n"); s.Write(h, 0, h.Length); if (b != null) s.Write(b, 0, b.Length); s.Flush(); }
+    // Sent on its own thread, so a big clip never holds up a button press.
+    public static bool Go(TcpClient c, string path, long from, long to) {
+      if (Interlocked.Increment(ref Busy) > 8) { Interlocked.Decrement(ref Busy); return false; }
+      Thread t = new Thread(delegate() { try { NetworkStream s = c.GetStream(); s.WriteTimeout = 30000;
+        using (FileStream f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 262144, FileOptions.SequentialScan)) {
+          long z = f.Length; if (to < 0 || to >= z) to = z - 1; if (from < 0 || from > to) { Say(s, "HTTP/1.1 416 X\r\nX-Size: " + z + "\r\nContent-Length: 0\r\n", null); return; }
+          Say(s, "HTTP/1.1 200 X\r\nContent-Type: application/octet-stream\r\nX-Size: " + z + "\r\nContent-Length: " + (to - from + 1) + "\r\n", null); f.Seek(from, SeekOrigin.Begin); long left = to - from + 1; byte[] b = new byte[262144];
+          while (left > 0) { int n = f.Read(b, 0, (int)Math.Min(b.Length, left)); if (n <= 0) break; s.Write(b, 0, n); left -= n; } s.Flush();
+        } } catch { } finally { try { c.Close(); } catch { } Interlocked.Decrement(ref Busy); } });
+      t.IsBackground = true; t.Start(); return true;
+    }
+  }
+}
+'@
+$PicCode = @'
+using System; using System.Drawing; using System.Drawing.Imaging; using System.IO; using System.Net.Sockets; using System.Runtime.InteropServices; using System.Text; using System.Threading;
+namespace PCR {
+  // The small picture Windows itself shows for a file.
+  public static class Thumb {
+    [StructLayout(LayoutKind.Sequential)] struct SZ { public int w, h; }
+    [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IFac { [PreserveSig] int GetImage(SZ size, int flags, out IntPtr h); }
+    [DllImport("shell32.dll", CharSet=CharSet.Unicode)] static extern int SHCreateItemFromParsingName(string p, IntPtr b, ref Guid g, [MarshalAs(UnmanagedType.Interface)] out object o);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
+    static byte[] Make(string path, int size) {
+      Guid g = typeof(IFac).GUID; object o; if (SHCreateItemFromParsingName(path, IntPtr.Zero, ref g, out o) != 0) return null; IntPtr h = IntPtr.Zero; SZ z; z.w = z.h = size;
+      try { if (((IFac)o).GetImage(z, 9, out h) != 0 || h == IntPtr.Zero) return null; using (Bitmap b = Image.FromHbitmap(h)) using (Bitmap c = new Bitmap(b.Width, b.Height, PixelFormat.Format24bppRgb)) using (MemoryStream m = new MemoryStream()) { using (Graphics x = Graphics.FromImage(c)) { x.Clear(Color.White); x.DrawImage(b, 0, 0, b.Width, b.Height); } c.Save(m, ImageFormat.Jpeg); return m.ToArray(); } }
+      finally { if (h != IntPtr.Zero) DeleteObject(h); Marshal.ReleaseComObject(o); }
+    }
+    static readonly SemaphoreSlim Two = new SemaphoreSlim(2);
+    public static void Go(TcpClient c, string path, int size) {
+      Thread t = new Thread(delegate() { try { byte[] b = null; if (Two.Wait(15000)) try { b = Make(path, size); } catch { } finally { Two.Release(); } if (b == null) b = new byte[0]; NetworkStream s = c.GetStream(); s.WriteTimeout = 8000; byte[] h = Encoding.ASCII.GetBytes("HTTP/1.1 200 X\r\nContent-Type: image/jpeg\r\nContent-Length: " + b.Length + "\r\nConnection: close\r\n\r\n"); s.Write(h, 0, h.Length); s.Write(b, 0, b.Length); s.Flush(); } catch { } finally { try { c.Close(); } catch { } } });
+      t.SetApartmentState(ApartmentState.STA); t.IsBackground = true; t.Start();
+    }
+  }
+}
+'@
+$script:HasGive = $null; $script:HasPic = $null; $script:OutMap = @{}; $script:Taken = $null
+$OutKinds = @{ video='\.(mp4|mov|mkv|webm|avi|m4v|wmv)$'; picture='\.(png|jpe?g|gif|webp|bmp|heic|avif|jxr)$'; audio='\.(mp3|wav|m4a|flac|ogg|aac)$' }
+$OutPlaces = 'videos','screenshots','downloads','pictures','documents','desktop'
+function Use-Out($s, $b) {
+  if ($null -eq $script:HasGive) { try { Add-Type -TypeDefinition $GiveCode; $script:HasGive = $true } catch { $script:HasGive = $false; Log "pc to phone: $_" } }; if (-not $script:HasGive) { throw 'That PC can''t do that.' }
+  if ($b.do -eq 'list') {
+    $pl = @($b.places | Where-Object { $OutPlaces -ccontains $_ } | Select-Object -Unique | ForEach-Object { $d = Get-Place $_; if ($d -and (Test-Path -LiteralPath $d)) { "$_|$(if ($_ -in 'videos','screenshots','pictures') { 3 } elseif ($_ -eq 'documents') { 2 } else { 0 })|$d" } })
+    $w = @(([string]$b.q).ToLower() -split '[^\w]+' | Where-Object { $_ } | Select-Object -First 6); $l = [PCR.Give]::Newest([string[]]$pl, [string[]]$w, 400, 2500); $o = New-Object Collections.ArrayList
+    if ($script:OutMap.Count -gt 5000) { $script:OutMap = @{} }
+    foreach ($x in $l) {
+      $k = 'file'; foreach ($n in $OutKinds.Keys) { if ($x.path -match $OutKinds[$n]) { $k = $n } }; if ($b.kind -and $b.kind -ne $k) { continue }; if ($o.Count -ge 40) { break }
+      $h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($x.path.ToLower()))).Replace('-', '').Substring(0, 16).ToLower(); $script:OutMap[$h] = $x.path
+      [void]$o.Add(@{ id=$h; name=[IO.Path]::GetFileName($x.path); kind=$k; size=$x.size; ago=[int]([DateTime]::UtcNow - $x.at).TotalSeconds; place=$x.place })
+    }
+    Send-Json $s 200 @{ files=@($o) }; return
+  }
+  $f = $script:OutMap[[string]$b.id]; if (-not $f -or -not [IO.File]::Exists($f)) { throw 'That file is not there any more. Open the list again.' }
+  if ($b.do -eq 'stat') { Send-Json $s 200 @{ name=[IO.Path]::GetFileName($f); size=(New-Object IO.FileInfo $f).Length }; return }
+  if ($b.do -eq 'pic') {
+    if ($null -eq $script:HasPic) { try { Add-Type -AssemblyName System.Drawing; Add-Type -TypeDefinition $PicCode -ReferencedAssemblies System.Drawing, System.Core, System; $script:HasPic = -not $Test } catch { $script:HasPic = $false; Log "small pictures: $_" } }
+    if ($script:HasPic) { $script:Taken = $script:Client; [PCR.Thumb]::Go($script:Client, $f, 160) } else { Send $s 200 'image/jpeg' '' }; return
+  }
+  if ($b.do -eq 'file') { if (-not [PCR.Give]::Go($script:Client, $f, [long]$b.from, $(if ($null -eq $b.to) { -1 } else { [long]$b.to }))) { throw 'That PC is busy sending other files.' }; $script:Taken = $script:Client; return }
+  throw 'That did not make sense.'
+}
 # ---- Bigger AI control. A fixed list of jobs, and none of them can delete, move or replace anything.
 $Folders = @{ desktop='Desktop'; documents='MyDocuments'; pictures='MyPictures'; videos='MyVideos'; music='MyMusic' }
 function Get-Place([string]$n) {
@@ -1647,6 +1730,10 @@ function Handle($client) {
     try { Send-Json $s 200 (Close-App ([string]$body.id) ($body.force -eq $true)) } catch { Log "close: $_"; Send-Json $s 400 @{ error=[string]$_.Exception.Message } }
     return
   }
+  if ($method -eq 'POST' -and $path -eq '/api/out') {
+    try { Use-Out $s $body } catch { Log "pc to phone: $_"; Send-Json $s 400 @{ error=$(if ("$($_.Exception.Message)" -match '^That ') { [string]$_.Exception.Message } else { 'That PC could not send it. Try again.' }) } }
+    return
+  }
   if ($method -eq 'POST' -and $path -eq '/api/send') {
     try { Send-Json $s 200 (Receive-Text ([string]$body.text) ($body.copy -eq $true)) } catch { Log "send: $_"; Send-Json $s 400 @{ error=$(if ("$($_.Exception.Message)" -match '^(That|There)') { [string]$_.Exception.Message } else { 'That PC could not take it. Try again.' }) } }
     return
@@ -1760,7 +1847,7 @@ while ($true) {
     foreach ($w in @($waiting)) {
       # Browsers open spare idle connections; only read ones that have sent something.
       if ($w.C.Available -gt 0) {
-        $waiting.Remove($w); try { Handle $w.C } catch { Log "request error: $_"; try { Send-Json $w.C.GetStream() 500 @{ error='Something went wrong on that PC.' } } catch {} } finally { $w.C.Close() }
+        $waiting.Remove($w); $script:Client = $w.C; $script:Taken = $null; try { Handle $w.C } catch { Log "request error: $_"; try { Send-Json $w.C.GetStream() 500 @{ error='Something went wrong on that PC.' } } catch {} } finally { if ($script:Taken -ne $w.C) { $w.C.Close() } }
       } elseif (((Get-Date) - $w.T).TotalSeconds -gt 10) { $waiting.Remove($w); $w.C.Close() }
     }
     if (-not $Test) { [PCR.In]::LetGo() }

@@ -381,10 +381,10 @@ def icon(b):
 ALERTS = {'on': ('Your PC', 'It turned on', ''), 'ready': ('Your PC', 'Your apps are open and ready', ''), 'fail': ('Your PC', "It didn't turn on, or an app didn't open", ''),
           'dl': ('Your PC', 'A download finished', ''), 'off': ('Your PC', "It's about to shut down after downloads", ''), 'stay': ('Your PC', "Done for the night didn't shut it down", ''), 'pc': ('Your PC', 'Low storage or running hot', ''),
           'restart': ('Server PC', 'It restarted', ''), 'health': ('Server PC', 'Low storage or running hot', ''), 'phone': ('Server PC', 'A new phone connected', ''),
-          'mc': ('Your other things', 'Minecraft server went down', 'minecraft'), 'print': ('Your other things', '3D print finished or failed', 'bambu_ip'), 'game': ('Your other things', 'Roblox game got busy', 'roblox'), 'remind': ('Jarvis', 'A reminder or timer', ''), 'ask': ('Jarvis', 'He has a question for you', '')}
+          'mc': ('Your other things', 'Minecraft server went down', 'minecraft'), 'print': ('Your other things', '3D print finished or failed', 'bambu_ip'), 'game': ('Your other things', 'Roblox game got busy', 'roblox'), 'remind': ('Jarvis', 'A reminder or timer', ''), 'ask': ('Jarvis', 'He has a question for you', ''), 'file': ('Jarvis', 'A file you asked for is ready', '')}
 def has(k, ph):
     """An extra phone only hears about PCs it can use."""
-    if k in ('phone', 'remind', 'ask'): return ph is cfg
+    if k in ('phone', 'remind', 'ask', 'file'): return ph is cfg
     return allowed(devs[0] if ALERTS[k][0] == 'Your PC' else HERE, ph)
 def muted(ph):
     m = ph.get('alerts_off'); return [k for k in m if k in ALERTS] if isinstance(m, list) else []
@@ -752,6 +752,10 @@ def other_ai(b):
         except (OSError, ValueError): say = 'Saved, but nothing answered at that address.'
     return {'url': m.get('url', ''), 'model': m.get('model', ''), 'key': bool(c.get('mix_key')), 'say': say}
 
+def count(v):
+    """A whole number of any size, such as bytes or seconds."""
+    try: return max(0, int(v))
+    except (TypeError, ValueError, OverflowError): return 0
 def num(v):
     try: return max(0, min(999, int(v or 0)))
     except (ValueError, TypeError): return 0
@@ -1433,7 +1437,7 @@ def put_back(x):
     if k == 'levels':
         if x['volume'] is not None: helper('volume', {'level': x['volume']})
         set_levels(x['apps']); return {'say': 'Your sound levels are back how they were.'}
-    old = {str(o['name']) for o in newer('reopen', {}).get('up') or [] if num(o.get('ago')) > time.time() - x['at'] + 8}  # already open before you asked
+    old = {str(o['name']) for o in newer('reopen', {}).get('up') or [] if count(o.get('ago')) > time.time() - x['at'] + 8}  # already open before you asked
     n = [a for a in open_list() if not a['hidden'] and a['name'] not in old and any(a in matching(w, [a]) for w in x['names'])]
     if not n: return {'say': f'{x["names"][0]} is not open any more.' if len(x['names']) == 1 else 'Those are not open any more.'}
     D().__dict__.setdefault('shut', {}).update({a['name']: time.time() for a in n}); return shut(' and '.join(a['name'] for a in n))
@@ -1441,7 +1445,7 @@ def vol_was():
     """Remember the volume from before a change. Sliding it counts as one change."""
     v = (D().seen['data'] or {}).get('volume'); l = D().__dict__.setdefault('undo', [])
     if isinstance(v, int) and not (l and l[-1]['kind'] == 'volume' and time.time() - l[-1]['at'] < 6): did('volume', to=v)
-def closed_list(): r = newer('reopen', {}).get('closed'); return [{'name': str(x['name'])[:60], 'ago': num(x.get('ago'))} for x in r if isinstance(x, dict) and x.get('name')] if isinstance(r, list) else []
+def closed_list(): r = newer('reopen', {}).get('closed'); return [{'name': str(x['name'])[:60], 'ago': count(x.get('ago'))} for x in r if isinstance(x, dict) and x.get('name')] if isinstance(r, list) else []
 def reopen(name):
     """Open something that was closed: the approved way if there is one, or else just as it was running."""
     got = matching(name, D().c.get('apps', [])); ids = [a['id'] for a in got if norm(a['name']) == norm(name)] or [a['id'] for a in got if len(got) == 1]
@@ -1817,6 +1821,68 @@ def lost(text, r):
     if mem['keep'] and len(t.split()) > 1 and not re.search(SECRET, t, re.I):
         with lock: mem['missed'] = [x for x in mem.get('missed', []) if norm(x['ask']) != norm(text)][-29:] + [{'at': int(time.time()), 'ask': re.sub(r'\s+', ' ', text).strip()[:200]}]; save_mem()
     return {**r, 'say': 'I don\'t know how to do that yet. I have put it on your list of things to teach me, under Memory.' if mem['keep'] and len(t.split()) > 1 else r['say']}
+
+# ---- PC to phone. Copies only: your PC reads the file, and it goes straight through this server without being kept.
+PLACE = {'videos': 'Videos and clips', 'screenshots': 'Screenshots', 'downloads': 'Downloads', 'pictures': 'Pictures', 'documents': 'Documents', 'desktop': 'Desktop'}
+OUT, TICKET = {}, {}
+def out_places(): return [p for p in cfg.get('out', ['videos', 'screenshots', 'downloads']) if p in PLACE]
+def out_files(kind='', q='', places=None):
+    r = newer('out', {'do': 'list', 'places': places or out_places(), 'kind': kind, 'q': q}, timeout=12); l = []
+    for x in r.get('files') or []:
+        if isinstance(x, dict) and re.fullmatch(r'[0-9a-f]{16}', str(x.get('id'))): l.append({'id': x['id'], 'name': str(x.get('name'))[:200], 'kind': x.get('kind') if x.get('kind') in ('video', 'picture', 'audio') else 'file', 'size': count(x.get('size')), 'ago': count(x.get('ago'))})
+    if len(OUT) > 2000: OUT.clear()
+    OUT.update({x['id']: x for x in l}); return l
+def out(b):
+    do_ = b.get('do')
+    if do_ == 'places':
+        with lock: cfg['out'] = [p for p in PLACE if p in (b.get('on') or [])]; save()
+    if do_ == 'get':
+        i = str(b.get('id'))
+        if not re.fullmatch(r'[0-9a-f]{16}', i): raise ValueError('Bad request')
+        try: r = newer('out', {'do': 'stat', 'id': i})
+        except Refused: out_files(); r = newer('out', {'do': 'stat', 'id': i})  # that PC restarted, so let it look again
+        now = time.time(); t = secrets.token_urlsafe(24)
+        with lock:
+            for k in [k for k, v in TICKET.items() if v['until'] < now]: del TICKET[k]
+            TICKET[t] = {'id': i, 'name': str(r.get('name'))[:200], 'size': count(r.get('size')), 'until': now + 3600, 'dev': D()}
+        return {**OUT.get(i, {'id': i, 'kind': 'file', 'ago': 0}), 'name': TICKET[t]['name'], 'size': TICKET[t]['size'], 'link': '/out/' + t}
+    k = b.get('kind') if b.get('kind') in ('video', 'picture', 'audio', 'file') else ''
+    return {'files': out_files(k) if out_places() else [], 'places': [{'id': p, 'name': n, 'on': p in out_places()} for p, n in PLACE.items()]}
+def out_raw(d, body, timeout=20): return urllib.request.urlopen(urllib.request.Request(f'http://{d.c["main_ip"]}:{d.c.get("port", 8765)}/api/out', json.dumps(body).encode(), {'X-Key': d.c['main_key']}), timeout=timeout)
+SAFE = {'mp4': 'video/mp4', 'm4v': 'video/mp4', 'mov': 'video/quicktime', 'webm': 'video/webm', 'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'gif': 'image/gif', 'webp': 'image/webp', 'heic': 'image/heic', 'avif': 'image/avif', 'bmp': 'image/bmp', 'mp3': 'audio/mpeg', 'm4a': 'audio/mp4', 'wav': 'audio/wav', 'flac': 'audio/flac', 'aac': 'audio/aac', 'pdf': 'application/pdf'}
+def newest_clip(since):
+    """After "clip that": wait for the new video to land, then offer it at the top of Home."""
+    ctx.dev = devs[0]; ctx.phone = None; seen = {}
+    for _ in range(20):
+        time.sleep(float(os.environ.get('T_CLIP', 3)))
+        try: l = [x for x in out_files('video', places=['videos']) if time.time() - x['ago'] > since - 3]
+        except (Offline, Refused, ValueError): return
+        if l and seen.get(l[0]['id']) == l[0]['size']: return feed('Your clip is ready.', 3 * 3600, ('Get it', {'sheet': 'file:' + l[0]['id']}))
+        seen = {x['id']: x['size'] for x in l}
+def hand(x):
+    """Give a file to the main phone. If Jarvis was asked, it waits at the top of Home."""
+    what = {'video': 'your clip', 'picture': 'your picture'}.get(x['kind'], 'your file')
+    if P() and P().get('jarvis'): feed(f'{what.capitalize()} is ready: {x["name"]}', 3 * 3600, ('Get it', {'sheet': 'file:' + x['id']})); notify('file', 'Something from your PC is ready in PC Remote.'); return {'say': f'Done. {what.capitalize()} is waiting on your phone.', 'plain': True}
+    return {'say': f'Here is {what}: {x["name"]}', 'file': x['id'], 'plain': True}
+def out_ask(t):
+    if m := re.search(r' send me file number ([0-9a-f]{16}) $', t): return hand(OUT.get(m[1]) or {'id': m[1], 'name': 'your file', 'kind': 'file'})
+    t = re.sub(r' (?:please|now) $', ' ', t); k = r'(clip|video|recording|screenshot|screen shot|picture|photo|image|download|file|song|pdf|document)s?'; new = r'(?:last|latest|newest|most recent|recent|new)'; ph = r'(?:to|on|onto|over to) my (?:phone|iphone)'
+    v = r'(?:send|get|give|copy|transfer|put|move|share|beam|airdrop)'
+    m = re.match(LEAD + rf'{v} (?:me |over )?(?:my |the |that |a )?{new} {k}(?: (?:i )?(?:took|made|got|saved))?(?: {ph})? $', t) or re.match(LEAD + rf'(?:send|copy|transfer|share|beam|airdrop) (?:me )?(?:my |the |that |this )?{k}(?: i (?:just )?(?:took|made|saved|clipped))?(?: {ph})? $', t)
+    if m and (' me ' in t or ' phone ' in t or ' iphone ' in t or re.search(rf' {new} ', t)):
+        w = m[1]; kind = {'clip': 'video', 'video': 'video', 'recording': 'video', 'song': 'audio', 'download': '', 'file': '', 'pdf': '', 'document': ''}.get(w, 'picture'); pl = {'screenshot': ['screenshots'], 'screen shot': ['screenshots'], 'download': ['downloads']}.get(w)
+        if pl and pl[0] not in out_places(): return {'say': f'{PLACE[pl[0]]} is switched off under From PC.', 'plain': True}
+        l = [x for x in out_files(kind, places=pl) if w != 'pdf' or x['name'].lower().endswith('.pdf')]
+        return hand(l[0]) if l else {'say': f'I could not find a {w} in the folders you picked.', 'plain': True}
+    m = re.match(LEAD + rf'(?:send|copy|transfer|beam|airdrop) (?:me )(?:my |the |a )?(.+?)(?: (?:file|document))?(?: {ph})? $', t) or re.match(LEAD + rf'{v} (?:my |the |a )?(.+?)(?: (?:file|document))? {ph} $', t)
+    if not m or re.search(r'\b(?:reminder|message|notification|alert|text|email|link|sound|preset|briefing|report|joke|address|that|it|this)\b', m[1]): return
+    q = [w for w in m[1].split() if w not in ('my', 'the', 'a', 'of', 'called', 'named', 'from', 'pc')][:5]
+    if not q: return
+    kind = next((c for w, c in (('clip', 'video'), ('video', 'video'), ('picture', 'picture'), ('photo', 'picture'), ('screenshot', 'picture')) if w in q), ''); q = [w for w in q if w not in ('clip', 'video', 'picture', 'photo', 'screenshot')]
+    l = out_files(kind, ' '.join(q)) if q else []
+    if not l: return {'say': f'I could not find "{" ".join(q) or m[1]}" in the folders you picked for your phone.', 'plain': True}
+    if len(l) == 1 or norm(l[0]['name'].rsplit('.', 1)[0]) == ' '.join(q): return hand(l[0])
+    PEND.update(at=time.time(), kind='pick', opts=[(x['name'][:60], 'send me file number ' + x['id']) for x in l[:4]]); return {'say': 'I found a few. Which one?', 'quick': [x['name'][:60] for x in l[:4]]}
 
 # ---- Things Jarvis says without being asked
 NEWS, OPTS = [], {'follow': True, 'speak': True, 'clip': 'auto', 'match': True, 'sir': not os.environ.get('PCREMOTE_PLAIN'), 'name': 'sir', 'habits': True}
@@ -2392,6 +2458,7 @@ def own(p, b):
     if p == '/api/call': return call()
     if p == '/api/storage': return storage(b)
     if p == '/api/games': return report()
+    if p == '/api/out': return out(b)
     if p == '/api/preset':
         n = str(b.get('name') or '')[:60]
         if b.get('do') == 'save': return save_preset(n)
@@ -2409,7 +2476,7 @@ def app_sound(what, **k):
 def sounds(t):
     """One app's volume, which speakers to use, and game clips."""
     if re.search(r' (?:clip (?:that|it|this)|save (?:that|the|a|this|my)(?: last)? (?:clip|replay)|(?:record|get|grab|take)(?: a| that)? clip) ', t):
-        r = newer('action', {'action': 'clip:' + opt('clip')}); n = CLIPS.get(str(r.get('how')), ''); return {'say': f'Pressed the clip keys for {n}.' if n else 'Pressed the clip keys.'}
+        r = newer('action', {'action': 'clip:' + opt('clip')}); n = CLIPS.get(str(r.get('how')), ''); threading.Thread(target=newest_clip, args=(time.time(),), daemon=True).start() if D() is devs[0] else None; return {'say': f'Pressed the clip keys for {n}.' if n else 'Pressed the clip keys.'}
     it = r'(?:it|this|that|everything|all|the|my|music|the music|sound|the sound|the volume|my volume|volume|audio|the audio|song|the song|the pc|my pc|pc|computer|the computer|the light|the lights|lights|the tv|tv)'
     m = re.match(LEAD + r'(?:turn|put|make|bring)(?: (up|down))? (?!(?:off|on) )(.+?)(?: volume)?(?: (up|down|louder|quieter))?(?: a (?:bit|little|lot))? $', t)
     if m and (m[1] or m[3]) and not re.fullmatch(it, m[2]) and (r := app_sound(m[2], step=20 if (m[1] or m[3]) in ('up', 'louder') else -20)): return r
@@ -2439,7 +2506,7 @@ def quick(t):
     now = datetime.datetime.now()
     if re.search(r' (?:what s|whats|what is|what|tell me) (?:the )?time(?: is it)?(?: now| right now)? $', t): return {'say': f'It is {now.strftime("%I:%M %p").lstrip("0").lower()}.'}
     if re.search(r' (?:what s|whats|what is|what|tell me) (?:the |today s |todays )?(?:date|day)(?: is it)?(?: today)? $', t): return {'say': f'It is {now.strftime("%A")} {now.day} {now.strftime("%B")}.'}
-    if D() is not HERE and online() and mine() and (r := undo_ask(t) or (D() is devs[0] and (discord_ask(t) or more_ask(t) or health_ask(t)) or None)): return r
+    if D() is not HERE and online() and mine() and (r := undo_ask(t) or (D() is devs[0] and (discord_ask(t) or more_ask(t) or health_ask(t) or out_ask(t)) or None)): return r
     if D() is not HERE and online() and (r := sounds(t)): return r
     done = r'(?:when|once|after|as soon as) (?:the |my |its |it s |it |all |everything |every |this |that |they |theyre |they re )*(?:game |steam |ubisoft |epic )?(?:(?:downloads?|updates?|installs?)(?: is| are| s| has| have)?(?: all)?(?: done| finish(?:es|ed)?| complete[sd]?| over)?|(?:is |are |has )?(?:done|finish(?:es|ed)?) (?:downloading|updating|installing))'
     if re.search(r' (don t|dont|do not|never|cancel) ', t) and re.search(' ' + done + ' ', t): arm(False); return {'say': f'OK, {D().name} will stay on after the downloads.'}
@@ -2657,7 +2724,7 @@ def settings(b):
         save()
 
 # The page may only talk to this server and never load anything from elsewhere.
-CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src blob: data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 PAGE = {}
 class H(http.server.BaseHTTPRequestHandler):
@@ -2676,6 +2743,23 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(304 if same else 200)
         for k, v in (('Content-Type', 'text/html; charset=utf-8'), ('Cache-Control', 'no-cache'), ('ETag', PAGE['tag']), ('Vary', 'Accept-Encoding'), ('X-Frame-Options', 'DENY'), ('Referrer-Policy', 'no-referrer'), ('X-Content-Type-Options', 'nosniff'), ('Content-Security-Policy', CSP), *([] if same else [('Content-Length', str(len(b)))] + ([('Content-Encoding', 'gzip')] if z else []))): self.send_header(k, v)
         self.end_headers(); self.wfile.write(b)
+    def hand_over(self, t):
+        """Send one file, or the part of it that was asked for. The address is a long random one that only the main phone was given, and it stops working after an hour."""
+        x = TICKET.get(t)
+        if not x or x['until'] < time.time(): return self.out(404, {'error': 'That link has run out. Open the file again.'})
+        n = x['size']; a, z = 0, n - 1; m = re.fullmatch(r'bytes=(\d*)-(\d*)', self.headers.get('Range', '')); part = bool(m and (m[1] or m[2]))
+        if part: a, z = (int(m[1]), min(int(m[2] or n - 1), n - 1)) if m[1] else (max(0, n - int(m[2])), n - 1)
+        if a > z: self.send_response(416); self.send_header('Content-Range', f'bytes */{n}'); self.send_header('Content-Length', '0'); self.end_headers(); return
+        try: r = out_raw(x['dev'], {'do': 'file', 'id': x['id'], 'from': a, 'to': z}, 30)
+        except urllib.error.HTTPError: return self.out(410, {'error': 'That file is not there any more.'})
+        except OSError: return self.out(502, {'error': 'Your PC is off or not reachable.'})
+        with r:
+            ext = x['name'].rsplit('.', 1)[-1].lower(); self.protocol_version = 'HTTP/1.1'; self.close_connection = True; self.send_response(206 if part else 200); q = urllib.parse.quote(x['name'], safe='')
+            for k, v in (('Content-Type', SAFE.get(ext, 'application/octet-stream')), ('Content-Length', str(z - a + 1)), ('Accept-Ranges', 'bytes'), *((('Content-Range', f'bytes {a}-{z}/{n}'),) if part else ()), ('Content-Disposition', f"attachment; filename*=UTF-8''{q}"), ('Cache-Control', 'no-store'), ('X-Content-Type-Options', 'nosniff'), ('Referrer-Policy', 'no-referrer'), ('Content-Security-Policy', "sandbox; default-src 'none'"), ('Connection', 'close')): self.send_header(k, v)
+            self.end_headers()
+            try:
+                while (c := r.read(65536)): self.wfile.write(c)
+            except OSError: pass  # the phone stopped, for example after skipping ahead in a video
     def ok(self, need=True):
         if not any(ipaddress.ip_address(self.client_address[0]) in n for n in NETS): self.out(403, {'error': 'Not allowed'}); return False
         k = self.headers.get('X-Key', '').encode(); ctx.phone = None
@@ -2698,6 +2782,7 @@ class H(http.server.BaseHTTPRequestHandler):
         p = self.path.split('?')[0]
         if p == '/': return self.ok(False) and self.page()
         if p == '/icon.png': return self.ok(False) and self.out(200, open(os.path.join(DIR, 'icon.png'), 'rb').read(), 'image/png')
+        if p.startswith('/out/'): return self.ok(False) and self.hand_over(p[5:])
         if not self.ok(): return
         if p != '/api/status': return self.out(404, {'error': 'Not found'})
         if not self.pick(): return
@@ -2732,6 +2817,12 @@ class H(http.server.BaseHTTPRequestHandler):
                 self.send_response(code)
                 for k, v in (('Content-Type', 'image/jpeg'), ('X-Frame', re.sub(r'\D', '', frame) or '0'), ('Cache-Control', 'no-store'), ('Content-Length', str(len(data)))): self.send_header(k, v)
                 self.end_headers(); self.wfile.write(data); return
+            if p == '/api/outpic':
+                if not mine() or D() is not devs[0] or not re.fullmatch(r'[0-9a-f]{16}', str(b.get('id'))): raise ValueError('Bad request')
+                try:
+                    with out_raw(D(), {'do': 'pic', 'id': b['id']}) as x: data = x.read(2_000_000)
+                except (OSError, ValueError): data = b''
+                return self.out(200, data, 'image/jpeg')
             if p == '/api/ask':
                 try: r = ask(str(b.get('text', ''))[:500])
                 except (Offline, Refused, ValueError) as e: r = {'say': str(e)}  # so Siri can read it out
@@ -2786,7 +2877,7 @@ class H(http.server.BaseHTTPRequestHandler):
             elif p == '/api/task': r = (watch_for(str(b.get('text') or '')[:300]) or ask(str(b.get('text') or '')[:500])) if b.get('do') == 'watch' else task(b)
             elif p == '/api/memory': r = memory(b)
             elif p == '/api/sound': r = set_sound(b)
-            elif p in ('/api/health', '/api/closed', '/api/undo', '/api/discord', '/api/now', '/api/call', '/api/storage', '/api/games', '/api/preset'): r = own(p, b)
+            elif p in ('/api/health', '/api/closed', '/api/undo', '/api/discord', '/api/now', '/api/call', '/api/storage', '/api/games', '/api/preset', '/api/out'): r = own(p, b)
             elif p == '/api/theme':
                 i = str(b.get('id'))
                 if not re.fullmatch(r'[a-z]{1,20}', i): raise ValueError('Bad request')

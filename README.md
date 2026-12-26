@@ -21,6 +21,7 @@ Control a Windows PC from your phone: open apps, change the volume, use a trackp
 - Volume dial, mute, play/pause, and a separate volume for each app making sound
 - Mute or deafen yourself on Discord without opening it. It presses Discord's own buttons
 - Undo: "undo that" puts back a volume, a speaker or an app, and What's open lists apps that closed lately
+- From PC: get clips, screenshots and files onto your phone. Say "send me my last clip", or pick one from the list. It only copies, only from folders you tick, and only to your main phone
 - Auto quiet: music and videos turn down while someone talks on Discord, then back up
 - Sound presets: "save this as gaming sound", then "gaming sound" sets every app at once
 - The song that's playing, and who is in your Discord call and talking
