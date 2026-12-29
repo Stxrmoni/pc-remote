@@ -171,10 +171,10 @@ def hushed(got):
     a = np.concatenate(got[-60:]); n = RATE // 20; a = a[len(a) % n:]
     if len(a) < n * 10: return False
     f = np.sqrt((a.reshape(-1, n) ** 2).mean(1)); return float(f[-6:].max()) < 0.22 * float(np.percentile(f, 90))
-def listen(ears, mic, head=None, first=5.0, most=20.0, pause=0.9, show=lambda v: None, enough=None, done=None, drop=None):
+def listen(ears, mic, head=None, first=5.0, most=20.0, pause=0.9, show=lambda v: None, enough=None, done=None, drop=None, lead=0.9):
     """Record until you stop talking. Returns the sound, or None if nobody spoke."""
     got, spoke, maybe, quiet, t = ([head] if head is not None and len(head) else []), False, False, 0.0, 0.0; ears.vad.reset()
-    lead = 0.9 if head is not None else 0  # the end of "Jarvis" itself does not count as you talking
+    lead = lead if head is not None else 0  # the end of "Jarvis" itself does not count as you talking
     need, looked, checked, dropped = pause, False, 0.0, False  # how long a silence to wait for. "done" shortens it once it sounds like you have finished
     dead = 0
     while t < most:
@@ -510,6 +510,10 @@ FIXES = r"^\W*(?:(?:no|nah|nope|wait|sorry|oops|actually)\W+)*(?:i (?:meant|mean
 # How long to wait after you stop, on top of the quarter second it takes to notice. Words that nearly always have more after them get the full wait.
 UNDONE = r"\b(?:and|then|also|plus|or|but|um+|uh+|to|the|a|an|my|your|his|her|with|for|of|at|in|on|by|from|as|is|are|was|if|when|than|about|into|open|play|close|launch|start|set|make|put|move|find|search|google|what|how|who|where|why|which|can|could|would|i|you|it s|percent of|turn|volume|shut)\W*$|,\W*$"
 WORDY = r"^\W*(?:(?:please|can you|could you|and|then|also)\W+)*(?:type|write|note|make a note|remember|remind|search|google|look up|find|teach|when|if|every|save this|i\b|tell me about|explain)\b"
+def before(t):
+    """What you asked for just before his name, as in "open Discord, Jarvis". Only the last sentence, and only if it is something he could do."""
+    m = re.search(r'([^.?!]*?)[\s,.!?]*\b' + NAME + r'\b(?:\W*$|\W*(?=(?:and|then|also|plus)\b))', t, re.I); x = re.sub(r'^\W*(?:(?:hey|so|um+|uh+)\W+)*', '', m[1]).strip() if m else ''
+    return x if x and re.search(MORE, x, re.I) and not unfinished(x) and (len(x.split()) > 1 or re.fullmatch(r'pause|resume|skip|next|mute|unmute|lock|undo|stop|louder|quieter', x, re.I)) else ''
 def unfinished(t): return bool(re.search(TAIL, t, re.I)) and not re.search(r'\b(?:what|which|is|are)\b.*\bopen\W*$', t, re.I)  # "what is open?" is all of it
 def wait_for(t, asked=False):
     if len(t.split()) > 2 and t.rstrip().endswith('?') and not re.match(r'\W*(?:can|could|would|will) you\b', t, re.I): return 0.1
@@ -528,7 +532,7 @@ HELLO = ('Yes, sir?', 'Sir?', 'At your service.', 'How can I help?')
 class Jarvis:
     cut = ahead = None; halt = threading.Event()
     def __init__(self, orb):
-        self.orb, self.pressed, self.quit, self.busy = orb, threading.Event(), threading.Event(), False
+        self.orb, self.pressed, self.quit, self.busy = orb, threading.Event(), threading.Event(), False; self.typing = threading.Event()
         self.news, self.follow, self.worn, self.q, self.fresh = [], True, None, None, False
         self.server, self.ears, self.voice = Server(), Ears(), Voice(); self.mic, self.speaker = Mic(), Speaker(self.voice.rate)
     def level(self, v): self.orb.level = max(self.orb.level, v)
@@ -545,7 +549,7 @@ class Jarvis:
             over.set()
             if ear: ear.join(5)
         if self.cut is not None: raise Cut()
-    def hear(self, head=None, first=5.0, early=False, most=20.0, drop=None):
+    def hear(self, head=None, first=5.0, early=False, most=20.0, drop=None, lead=0.9):
         """What you said. If it ends with "and" or a comma, he waits for the rest."""
         text, got = '', [0, '']
         def words(a):
@@ -557,7 +561,7 @@ class Jarvis:
             return wait_for(t, head is None and not early)
         def enough(a, sure): t = tidy(words(a), True); return t and (sure or wait_for(t) < 0.9)
         for n in range(4):
-            self.orb.show('listen', text); a = listen(self.ears, self.mic, None if n else head, 3.0 if n else first, most, show=self.level, enough=None if n or head is None else enough, done=done, drop=drop and (lambda a: drop(words(a))))
+            self.orb.show('listen', text); a = listen(self.ears, self.mic, None if n else head, 3.0 if n else first, most, show=self.level, enough=None if n or head is None else enough, done=done, drop=drop and (lambda a: drop(words(a))), lead=lead)
             if a is None: break
             text = (text + ' ' + words(a)).strip()
             if not unfinished(text): break
@@ -575,7 +579,7 @@ class Jarvis:
                 ring = (ring + [a])[-20:]
                 if self.ears.woke(a) and self.ears.named(np.concatenate(ring), True): self.cut = np.concatenate(ring); self.speaker.stop.set(); return
         except Exception as e: log(f'listening while talking: {type(e).__name__}: {e}')
-    def side(self, work):
+    def side(self, work, more=False):
         """Wait for something to finish while listening for "stop" or a correction. Returns what you said, if it was meant for him."""
         got, quiet, lead = [], 0, []  # if you are part way through saying something, he waits for the end of it before the next step
         while work.is_alive() or got and len(got) < 45:
@@ -590,7 +594,7 @@ class Jarvis:
             lead = (lead + [a])[-4:]
             if got and (quiet >= 5 or len(got) > 80):
                 t = self.ears.words(np.concatenate(got)); got, quiet, lead = [], 0, []
-                if is_name(t) or re.search(CUT, t, re.I): return tidy(t, True) or 'stop'
+                if is_name(t) or re.search(CUT, t, re.I) or more and re.match(r'\W*(?:and|then|also|plus|oh)\b', t, re.I) and re.search(MORE, t, re.I): return tidy(t, True) or 'stop'
     def background(self, f):
         """Run something and listen meanwhile. Returns its answer and anything you said."""
         box = {}; t = threading.Thread(target=lambda: box.update(r=f()), daemon=True); t.start(); said = self.side(t); return t, box, said
@@ -642,8 +646,9 @@ class Jarvis:
         """Join up what was already started with the rest of what you said."""
         if not self.ahead: return False
         (t, w, box), self.ahead = self.ahead, None; k = lambda x: re.findall(r'[a-z0-9]+', x.lower()); a, b = k(t), k(text)
-        w.join(60); r = box.get('r') or {'say': 'I can\'t reach the server PC right now.'}
-        if a == b: self.reply(r); return True
+        said = self.meanwhile(w); r = box.get('r') or {'say': 'I can\'t reach the server PC right now.'}
+        if a == b: self.carry(r, said); return True
+        if said: text = text.rstrip('.!? ') + ' and ' + re.sub(r'^\W*(?:and|then|also|plus|oh)\b\W*', '', said, flags=re.I); b = k(text)
         rest = ' '.join(b[len(a):])
         if re.match(r'(?:no |oh )?(?:never ?mind|cancel|stop|forget it)\b', rest): self.talk('Sorry, I had already started.'); return True
         if b[:len(a)] != a or not re.match(r'(?:and|then|also|plus)\b', rest): return False  # it changed its meaning, so do the whole thing
@@ -670,8 +675,9 @@ class Jarvis:
     def answer(self):
         """A reply to a question Jarvis just asked."""
         self.mic.open(); self.mic.flush(); self.speaker.chime(); time.sleep(0.2); self.mic.flush(); return self.hear(first=6.0)
-    def turn(self, head=None):
-        self.ahead = None; text = tidy(self.hear(head, 5.0 if head is None else 2.2, True), head is not None)
+    def turn(self, head=None, asked=''):
+        self.ahead = None; text = tidy(self.hear(head, 5.0 if head is None else 0.9 if asked else 2.2, True, lead=0.1 if asked else 0.9), head is not None) or tidy(asked)
+        if asked and text != tidy(asked) and re.match(r'\W*(?:and|then|also|plus)\b', text, re.I): text = asked + ' ' + text  # "open Discord, Jarvis, and play some music"
         if not self.q and re.fullmatch(r'\W*yes\W*', text, re.I): text = ''  # his own name, half heard
         if not text:  # just "Jarvis" with nothing after it
             if head is None: return
@@ -692,7 +698,36 @@ class Jarvis:
             try: pic = screen_png()
             except Exception as e: log(f'screen: {type(e).__name__}: {e}'); return self.talk('I could not get a picture of your screen.')
             return self.reply(self.server.look(text, pic))
-        self.orb.show('think', text); self.reply(self.server.post('ask', {'text': text}))
+        self.orb.show('think', text); box = {}; t = threading.Thread(target=lambda: box.update(r=self.server.post('ask', {'text': text})), daemon=True); t.start()
+        said = self.meanwhile(t); self.carry(box.get('r') or {'say': 'I can\'t reach the server PC right now.'}, said)
+    def meanwhile(self, t):
+        """Wait for the server, and if it takes a moment, hear anything you add. Quick answers are not held up."""
+        self.ears.vad.reset(); t.join(0.4); said = self.side(t, True) if t.is_alive() else None; t.join(90); return said
+    def carry(self, r, said):
+        """Give the answer. If you carried on while he was thinking, the first part is only shown, and he gets on with the rest."""
+        if not said: return self.reply(r)
+        if re.fullmatch(HALT, said, re.I): self.orb.show('talk', str(r.get('say') or '')[:92]); time.sleep(1.6); return  # shown, because it may already have happened, but not read out
+        if any(r.get(k) for k in ('confirm', 'choices', 'quick', 'try')): self.reply(r)
+        else: self.orb.show('talk', str(r.get('say') or '')[:92])
+        self.do(re.sub(r'^\W*(?:and|then|also|plus|oh)\b\W*', '', said, flags=re.I))
+    def dictate(self):
+        """Hold Ctrl + Alt + D and talk. When you let go, it is typed where your cursor is. Nothing is sent to a server."""
+        u = ctypes.windll.user32; u.GetForegroundWindow.restype = ctypes.c_void_p; win, t0, got = u.GetForegroundWindow(), time.time(), []; down = lambda k: u.GetAsyncKeyState(k) & 0x8000
+        self.orb.show('listen', 'Dictating'); self.mic.open(); self.mic.flush()
+        while down(0x44) and time.time() - t0 < 90 and not self.quit.is_set():
+            a = self.mic.read(0.2)
+            if a is not None: got.append(a); self.level(float(np.sqrt((a ** 2).mean())))
+        for _ in range(3):  # the end of the last word
+            a = self.mic.read(0.15)
+            if a is not None: got.append(a)
+        if time.time() - t0 < 0.7 or not got: self.orb.show('talk', 'Hold Ctrl, Alt and D while you talk.'); time.sleep(1.8); return
+        self.orb.show('think', 'Dictating'); text = ' '.join(x for x in (self.ears.words(np.concatenate(got[i:i + 250])) for i in range(0, len(got), 250)) if x)
+        while time.time() - t0 < 100 and any(down(k) for k in (0x11, 0x12, 0x44, 0x5B, 0x5C)): time.sleep(0.03)
+        if not text: self.orb.show('talk', 'I did not hear anything.'); time.sleep(1.5); return
+        if u.GetForegroundWindow() != win: self.orb.show('talk', 'You changed windows, so I did not type it.'); time.sleep(2.2); return
+        for piece in re.findall(r'.{1,450}(?:\s|$)|\S{1,450}', re.sub(r'\s+', ' ', text).strip() + ' '):
+            no = 'You changed windows, so I stopped.' if u.GetForegroundWindow() != win else type_out(piece)
+            if no: self.orb.show('talk', no); time.sleep(2.4); return
     def more(self):
         """After an answer he listens a little longer, so you can carry on without his name. Anything that isn't clearly for him is ignored."""
         for _ in range(8):
@@ -758,6 +793,7 @@ class Jarvis:
                 elif self.news: self.busy = True; self.tell()
                 elif self.fresh and self.q: self.busy = True; self.wonder()
                 elif os.path.exists(TEACH): self.busy = True; self.teach()
+                elif self.typing.is_set(): self.typing.clear(); self.pressed.clear(); self.busy = True; self.dictate()
                 elif self.pressed.is_set():
                     self.pressed.clear(); self.busy = True; self.orb.show('listen'); self.mic.open(); self.mic.flush(); self.speaker.chime(); time.sleep(0.2); self.mic.flush(); self.turn() and self.more()
                 elif on:
@@ -767,10 +803,10 @@ class Jarvis:
                         if not last: last = time.time()
                         if time.time() - last > 5: raise OSError('no sound from the microphone')
                         continue
-                    last = 0.0; ring = (ring + [a])[-20:]
+                    last = 0.0; ring = (ring + [a])[-50:]
                     hit = self.ears.woke(a)
-                    if not (self.ears.began(a) or hit) or not self.ears.named(np.concatenate(ring), hit or self.ears.early): continue
-                    self.busy = True; self.orb.show('listen'); self.speaker.chime(); self.turn(np.concatenate(ring)) and self.more()
+                    if not (self.ears.began(a) or hit) or not self.ears.named(np.concatenate(ring[-20:]), hit or self.ears.early): continue
+                    self.busy = True; self.orb.show('listen'); self.speaker.chime(); self.turn(np.concatenate(ring[-20:]), before(self.ears.words(np.concatenate(ring)))) and self.more()
                 else:
                     if self.mic.s: self.mic.close()
                     ring = []; self.pressed.wait(0.4); wait = 1.0; continue
@@ -785,15 +821,25 @@ class Jarvis:
                 if self.busy and self.cut is None: self.busy = False; self.rest(); ring = []; self.ears.fresh(); self.mic.flush()
         self.mic.close()
 
+def type_out(text):
+    """Ask the helper on this PC to type it. It checks for a normal text box first, so never a password box, and it never presses Enter. Returns what went wrong, if anything."""
+    try:
+        with open(os.path.join(DIR, 'key.txt'), encoding='utf-8-sig') as h: key = h.read().strip()
+        r = urllib.request.Request('http://127.0.0.1:8765/api/jarvis', json.dumps({'do': 'dictate', 'text': text}).encode(), {'X-Key': key, 'Content-Type': 'application/json'})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(r, timeout=20) as x: return str(json.load(x).get('no') or '')
+    except (OSError, ValueError) as e: log(f'dictation: {type(e).__name__}'); return 'I could not type that.'
 def hotkey(j):
-    """Ctrl + Alt + J."""
+    """Ctrl + Alt + J to talk to him, and Ctrl + Alt + D to dictate."""
     u = ctypes.windll.user32
+    if not u.RegisterHotKey(None, 2, 0x4000 | 1 | 2, 0x44): log('Ctrl+Alt+D is already used by another app, so dictation is off')
     if not u.RegisterHotKey(None, 1, 0x4000 | 1 | 2, 0x4A): log('Ctrl+Alt+J is already used by another app'); state('ready, but Ctrl+Alt+J is used by another app'); return
     from ctypes import wintypes
     m = wintypes.MSG()
     while u.GetMessageW(ctypes.byref(m), None, 0, 0) > 0:
         if m.message == 0x312:
-            if j.busy: j.speaker.stop.set(); j.halt.set()  # pressing it again stops Jarvis talking
+            if m.wParam == 2:
+                if not j.busy: j.typing.set(); j.pressed.set()
+            elif j.busy: j.speaker.stop.set(); j.halt.set()  # pressing it again stops Jarvis talking
             else: j.pressed.set()
 
 def main():

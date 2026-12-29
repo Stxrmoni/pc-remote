@@ -49,6 +49,7 @@ jobs:
             jarvis-window.png
             screen.png
             ring.png
+            dictate.png
             sides.png
           if-no-files-found: ignore
   extras:

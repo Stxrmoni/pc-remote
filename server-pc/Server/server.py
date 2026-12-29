@@ -50,7 +50,7 @@ def phones(): return cfg['phones']
 def P(): return getattr(ctx, 'phone', None) or cfg
 def mine(): return P() is cfg or bool(P().get('jarvis'))  # your main phone, or Jarvis on your own PC
 def allowed(d, ph=None): ph = ph or P(); return ph is cfg or d.c['id'] in ph['pcs']
-OWNER = {'/api/settings', '/api/connect', '/api/pair', '/api/forget', '/api/choose', '/api/teach', '/api/groups', '/api/update', '/api/server-restart', '/api/phones', '/api/smart', '/api/choice', '/api/memory', '/api/jarvis', '/api/ai', '/api/theme'}
+OWNER = {'/api/settings', '/api/connect', '/api/pair', '/api/forget', '/api/choose', '/api/teach', '/api/groups', '/api/update', '/api/server-restart', '/api/phones', '/api/smart', '/api/choice', '/api/memory', '/api/jarvis', '/api/ai', '/api/aikeys', '/api/theme'}
 
 if not cfg.get('ntfy'): cfg['ntfy'] = 'pcremote-' + secrets.token_hex(12)
 
@@ -725,13 +725,80 @@ ASKS = {'shutdown': 'Shut down {}?', 'restart': 'Restart {}?', 'night': 'Close t
 def sure(act): return {'say': ASKS[act].format(D().name), 'confirm': act, 'device': D().c['id']}
 PROVIDERS = [  # tried in order; all free
     {'name': 'Groq', 'url': os.environ.get('T_GROQ', 'https://api.groq.com/openai/v1'), 'model': 'openai/gpt-oss-120b', 'key': 'groq_key', 'strict': True},
+    {'name': 'Groq', 'url': os.environ.get('T_GROQ', 'https://api.groq.com/openai/v1'), 'model': 'openai/gpt-oss-20b', 'key': 'groq_key', 'strict': True},
     {'name': 'OVHcloud', 'url': 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1', 'model': 'Qwen3.8-27B', 'key': None, 'strict': False},
     {'name': 'OVHcloud', 'url': 'https://oai.endpoints.kepler.ai.cloud.ovh.net/v1', 'model': 'gpt-oss-120b', 'key': None, 'strict': False},
 ]
+# ---- Your own keys for other free AIs. They stay on this server and only go to the company they belong to.
+AIS = {'groq': ('Groq', 'https://api.groq.com/openai/v1', r'gsk_', (r'^openai/gpt-oss-120b$',)),
+       'mistral': ('Mistral', 'https://api.mistral.ai/v1', None, (r'^mistral-medium-latest$', r'^mistral-small-latest$', r'^mistral-large-latest$', r'^mistral.*latest$')),
+       'gemini': ('Gemini', 'https://generativelanguage.googleapis.com/v1beta/openai', r'AIza|AQ\.', (r'^gemini-[\d.]+-flash$', r'^gemini-[\d.]+-flash-lite$', r'^gemini.*flash(?!.*(?:image|tts|live|audio))', r'^gemma')),
+       'openrouter': ('OpenRouter', 'https://openrouter.ai/api/v1', r'sk-or-', (r'gpt-oss-120b:free$', r'(?:gemma-4|nemotron-3-super|qwen3|llama-3\.3-70b).*:free$', r':free$')),
+       'cerebras': ('Cerebras', 'https://api.cerebras.ai/v1', r'csk-', (r'^gpt-oss-120b$', r'qwen', r'llama', r'.'))}
+REST = {}  # an AI that ran out or refused is skipped for a while, so you don't wait for it every time
+def ai_url(i): return os.environ['T_AIS'] + '/' + i if os.environ.get('T_AIS') else AIS[i][1]
+def tired(p): return REST.get((p['name'], p['model']), (0, ''))[0] > time.time()
+def failed(p, e):
+    c = getattr(e, 'code', 0); s = 0
+    if c == 429:
+        try: s = min(3600, max(20, float((e.headers or {}).get('Retry-After') or 60)))
+        except ValueError: s = 60
+    elif c in (401, 403, 402, 404): s = 3600
+    elif not c and isinstance(e, OSError): s = 30
+    if s: REST[(p['name'], p['model'])] = (time.time() + s, 'Used up for now' if c == 429 else 'Not answering' if not c else 'Key refused' if c != 404 else 'Its AI has changed')
+    if c == 404 and p.get('id'): threading.Thread(target=repick, args=(p['id'],), daemon=True).start()
+def repick(i):
+    c = cfg.get('ai') or {}
+    try: m = pick_model(i, c.get('key_' + i) or '')
+    except ValueError: return
+    with lock: c.setdefault('models', {})[i] = m; save()
+def ai_call(url, key, body=None, timeout=12):
+    r = urllib.request.Request(url, json.dumps(body).encode() if body else None, {'Content-Type': 'application/json', 'User-Agent': 'pc-remote/1.0', 'Authorization': 'Bearer ' + key})
+    with urllib.request.urlopen(r, timeout=timeout) as x: return json.load(x)
+def pick_model(i, key):
+    """Ask the company which AIs this key can use, and take the first good one that really answers."""
+    name, _, _, want = AIS[i]; u = ai_url(i)
+    try: have = [re.sub(r'^models/', '', str(m.get('id'))) for m in ai_call(u + '/models', key)['data'] if isinstance(m, dict)]
+    except urllib.error.HTTPError as e: raise ValueError(f'{name} did not accept that key.' if e.code in (400, 401, 403) else f'{name} answered with error {e.code}. Try again later.')
+    except (OSError, ValueError, KeyError, TypeError, AttributeError): raise ValueError(f'Could not reach {name}. Try again.')
+    ver = lambda m: [float(x) if x.count('.') < 2 else 0 for x in re.findall(r'\d+(?:\.\d+)?', m)]; todo = []
+    for w in want:
+        for m in sorted((m for m in have if re.search(w, m)), key=ver, reverse=True):
+            if m not in todo and not re.search(r'embed|whisper|tts|guard|moderation|ocr|image|audio|preview-tts', m): todo.append(m)
+    last = 0
+    for m in todo[:4]:
+        try:
+            if ai_call(u + '/chat/completions', key, {'model': m, 'max_tokens': 200, 'messages': [{'role': 'user', 'content': 'Say OK.'}]}, 20).get('choices'): return m
+        except urllib.error.HTTPError as e: last = e.code
+        except (OSError, ValueError, AttributeError): pass
+    raise ValueError(f'{name} knows that key, but its free limit is used up right now. Try again later.' if last == 429 else f'{name} knows that key, but none of its free AIs answered.')
+def ai_keys(b):
+    c = cfg.setdefault('ai', {}); do_ = b.get('do'); say = ''; i = b.get('id') if b.get('id') in AIS else ''
+    if do_ == 'drop' and i:
+        with lock: c.pop('groq_key' if i == 'groq' else 'key_' + i, None); (c.get('models') or {}).pop(i, None); save()
+        say = f'{AIS[i][0]} removed.' + (' Talking to the phone app needs a Groq key.' if i == 'groq' else '')
+    if do_ == 'add':
+        k = re.sub(r'\s+', '', str(b.get('key') or ''))
+        if not re.fullmatch(r'[\x21-\x7e]{16,300}', k): raise ValueError('That does not look like a whole key. Copy it again.')
+        if re.match(r'sk-ant-|sk-proj-|sk-svcacct-|xai-', k): raise ValueError('That company charges for every request, so it is left out to keep this free.')
+        i = next((n for n, a in AIS.items() if a[2] and re.match(a[2], k)), i)
+        if not i: return {'which': [{'id': n, 'name': AIS[n][0]} for n in ('mistral', 'cerebras', 'gemini')], 'say': 'Which one is this key from?'}  # never tried on companies it isn't from
+        m = pick_model(i, k)
+        with lock:
+            c['groq_key' if i == 'groq' else 'key_' + i] = k; c.setdefault('models', {})[i] = m; c['on'] = True; save()
+        for q in [q for q in REST if q[0] == AIS[i][0]]: REST.pop(q, None)
+        say = f'{AIS[i][0]} is ready.'
+    have = [n for n in AIS if c.get('groq_key' if n == 'groq' else 'key_' + n)]; l = []
+    for n in have:
+        r = [v for q, v in REST.items() if q[0] == AIS[n][0] and v[0] > time.time()]; full = r and not (n == 'groq' and len(r) < 2)
+        l.append({'id': n, 'name': AIS[n][0], 'note': r[0][1] if full else 'Ready'})
+    return {'list': l, 'say': say}
 def providers():
     c = cfg.get('ai') or {}; mix = c.get('mix') or {}
     own = [{'name': 'Your AI address', 'url': mix['url'], 'model': mix.get('model') or 'auto', 'key': 'mix_key', 'strict': False, 'full': True}] if mix.get('url') else []
-    return [p for p in PROVIDERS[:1] + own + PROVIDERS[1:] if c.get('on') and (not p['key'] or p.get('full') or c.get(p['key']))]
+    mine_ = [{'name': AIS[i][0], 'url': ai_url(i), 'model': (c.get('models') or {}).get(i) or '', 'key': 'key_' + i, 'strict': False, 'full': True, 'id': i} for i in AIS if i != 'groq' and c.get('key_' + i)]
+    l = [p for p in PROVIDERS[:1] + mine_ + own + PROVIDERS[1:] if c.get('on') and (not p['key'] or p.get('full') or c.get(p['key']))]
+    return [p for p in l if not tired(p)] or l
 def other_ai(b):
     """Use one address that shares several free AIs, such as FreeLLMAPI on this server, as the first backup after Groq."""
     c = cfg.setdefault('ai', {}); u = str(b.get('url') or '').strip().rstrip('/')
@@ -804,7 +871,7 @@ def ai(text):
                     if i not in ids: ids.append(i)
             return ids, d.get('action') if d.get('action') in ACTS else 'none', str(d.get('music') or '').strip()[:120], (str(d['watch']).strip()[:100], num(d.get('season')), num(d.get('episode'))) if str(d.get('watch') or '').strip() else None, str(d.get('youtube') or '').strip()[:120], (d.get('info') if d.get('info') in INFO else '', re.sub(r'\s+', ' ', str(d.get('answer') or '')).strip()[:600])
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e:
-            print(f'{p["name"]} failed: {type(e).__name__} {getattr(e, "code", "")}', flush=True)
+            failed(p, e); print(f'{p["name"]} failed: {type(e).__name__} {getattr(e, "code", "")}', flush=True)
     return None
 
 def hear(audio, kind):
@@ -935,7 +1002,7 @@ def plan(text):
             with urllib.request.urlopen(r, timeout=20) as x: t = json.load(x)['choices'][0]['message']['content']
             s = [{k: str(x.get(k) or '').strip()[:500] for k in ('job', 'name', 'how', 'text')} for x in json.loads(t[t.index('{'):t.rindex('}') + 1])['steps'][:6]]
             return s if s and all(x['job'] in JOBS - {'other'} for x in s) else None
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e: print(f'{p["name"]} plan failed: {type(e).__name__}', flush=True)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as e: failed(p, e); print(f'{p["name"]} plan failed: {type(e).__name__}', flush=True)
 def run_step(s):
     j, n, how, text = s['job'], s['name'], s['how'].lower(), s['text']
     if j == 'open_app':
@@ -2885,6 +2952,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 r = {'ok': True}
             elif p == '/api/jarvis': r = jarvis(b)
             elif p == '/api/ai': r = other_ai(b)
+            elif p == '/api/aikeys': r = ai_keys(b)
             elif p == '/api/smart':
                 if b.get('on') is True and not (devs[0].seen['data'] or {}).get('screen'): raise ValueError('First run "5 - Set trackpad PIN" on your PC and say yes to seeing the screen.' if devs[0].seen['data'] else 'Turn your PC on first.')
                 with lock: cfg['smart'] = b.get('on') is True; save()

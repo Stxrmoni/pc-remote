@@ -152,7 +152,9 @@ Discord calls the permission it asks for control of your Discord on this PC. PC 
 
 ## Jarvis
 
-A voice for your main PC. Say "Jarvis, open Siege", or press **Ctrl + Alt + J** and just talk. He answers out loud.
+A voice for your main PC. Say "Jarvis, open Siege", or press **Ctrl + Alt + J** and just talk. He answers out loud. His name can go at the end too, as in "open Siege, Jarvis".
+
+Hold **Ctrl + Alt + D** and talk to dictate. When you let go, your words are typed where your cursor is. This is worked out on the PC and sent nowhere. It needs a normal text box, so it leaves password boxes and command windows alone, and it never presses Enter.
 
 Set him up from your phone under **More > Jarvis**. He downloads about 1.3 GB, uses about 2 GB of disk space and about 1.6 GB of memory while running, and doesn't need admin rights. To have him wait for his name, right-click the PC Remote icon near the clock and tick **Listen for "Jarvis"**. His microphone can only be turned on there, never from a phone. If he misses his name, choose **Teach Jarvis my voice** in the same menu.
 
@@ -191,6 +193,15 @@ After an answer he keeps listening for about 5 seconds, so you can carry on with
 ## Memory
 
 Say "remember that my maths test is on Friday", then ask "when is my maths test?" Things you asked are also kept in a log for 60 days, so "what did I open yesterday?" works. You can see, delete or turn it all off under **More > Memory**. It's kept on the server, leaves out passwords, PINs, card numbers and typed text, and only your main phone and Jarvis can use it. When a request goes to the AI, remembered things that match it are sent too.
+
+## Your own AI keys
+
+Open **More > AI control > Your AI keys** and paste a key from Groq, Mistral, Gemini, OpenRouter or Cerebras. PC Remote checks it, picks a free model and uses it when the one before runs out. If the key doesn't show which company it's from, it asks, so a key is never sent to the wrong one.
+
+- Keys stay in the server's private settings file and are never shown again
+- Keys are used for vaguer requests and general questions. Voice from your phone, looking at your screen and working inside apps still use Groq only
+- Free plans may use what you send to improve their AI, so keep private things out of it
+- Keys from companies that charge for every request are refused
 
 ## A shared AI address
 

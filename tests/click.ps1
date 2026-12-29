@@ -8,7 +8,7 @@ function Ui($b) { try { (Invoke-WebRequest 'http://127.0.0.1:8765/api/ui' -Metho
 function Did { Start-Sleep -Milliseconds 700; if (Test-Path $f) { (Get-Content $f) -join ',' } else { '' } }
 function Pick($w, $name) { $w.items | Where-Object { $_.name -eq $name } | Select-Object -First 1 }
 function Press($name, $yes) { $w = Ui @{ do='scan'; fresh=$true }; $x = Pick $w $name; if (-not $x) { return @{ missing=$name } }; $b = @{ do='click'; n=$x.n; name=$x.name }; if ($yes) { $b.yes = $true }; Ui $b }
-Add-Type -Namespace T -Name M -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);'
+Add-Type -Namespace T -Name M -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y); [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, int d, UIntPtr e); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);'
 function Front($p) { [T.M]::keybd_event(0x12,0,0,[UIntPtr]::Zero); [T.M]::keybd_event(0x12,0,2,[UIntPtr]::Zero); $p.Refresh(); [void][T.M]::SetForegroundWindow($p.MainWindowHandle); Start-Sleep -Milliseconds 900 }
 [IO.File]::WriteAllText("$d\app.ps1", @"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -45,6 +45,12 @@ try {
   $w = Ui @{ do='scan'; fresh=$true }; $x = Pick $w 'Search'; $r = Ui @{ do='type'; n=$x.n; text='hello there' }; Check 'types in a search box' $r.ok ($r | ConvertTo-Json -Compress); $r = Ui @{ do='press'; key='enter' }; Check 'and presses Enter' ((Did) -match 'enter:hello there$') (Did)
   $w = Ui @{ do='scan'; fresh=$true }; $x = Pick $w 'Message'; $r = Ui @{ do='type'; n=$x.n; text='hi' }; Check 'asks before typing elsewhere' $r.ask; $r = Ui @{ do='type'; n=$x.n; text='hi'; yes=$true }; Check 'types after a yes' $r.ok $r.no; $r = Ui @{ do='press'; key='enter' }; Check 'Enter there asks too' $r.ask ($r | ConvertTo-Json -Compress)
   $x = $w.items | Where-Object { $_.name -eq 'password box' }; $r = Ui @{ do='type'; n=$x.n; text='abc'; yes=$true }; Check 'never types a password' $r.no $r.no
+  # dictation goes wherever the cursor is, so check what is there first
+  function Say2($t) { try { (Invoke-WebRequest 'http://127.0.0.1:8765/api/jarvis' -Method Post -Headers @{ 'X-Key'=$key } -Body (ConvertTo-Json @{ do='dictate'; text=$t } -Compress) -UseBasicParsing -TimeoutSec 40).Content | ConvertFrom-Json } catch { @{ no="$_" } } }
+  $w = Ui @{ do='scan'; fresh=$true }; function Into($x) { [void][T.M]::SetCursorPos($x.x + 30, $x.y + [int]($x.h / 2)); [T.M]::mouse_event(2,0,0,0,[UIntPtr]::Zero); [T.M]::mouse_event(4,0,0,0,[UIntPtr]::Zero); Start-Sleep 1 }
+  function Enter { [T.M]::keybd_event(0x0D,0,0,[UIntPtr]::Zero); [T.M]::keybd_event(0x0D,0,2,[UIntPtr]::Zero); Did }
+  Into (Pick $w 'Message'); $r = Say2 ' see you at five'; $x = Enter; Check 'dictates into a text box' ($r.ok -and $x -match 'see you at five') "$x $($r.no)"
+  Into ($w.items | Where-Object { $_.name -eq 'password box' }); $r = Say2 'secret'; $x = Enter; Check 'never dictates into a password box' ($r.no -match 'password' -and $x -notmatch 'secret') "$x $($r.no)"
   $r = Ui @{ do='press'; key='delete' }; Check 'no Delete key' $r.no $r.no
   $w = Ui @{ do='scan'; fresh=$true }; $x = Pick $w 'Settings'; [IO.File]::WriteAllText("$d\cover.txt", 'x'); Start-Sleep 1; $r = Ui @{ do='click'; n=$x.n; name=$x.name }; Check 'does not press through something on top' ($r.no -and @((Did) -split ',' | Where-Object { $_ -eq 'Settings' }).Count -eq 1) $r.no
   $w = Ui @{ do='scan'; fresh=$true }; $x = Pick $w 'Finish up'; $r = Press 'Finish up' $true; [void][T.M]::SetCursorPos(5, 400); $r = Ui @{ do='scan' }; Check 'moving the mouse stops him' ($r.moved -eq $true)

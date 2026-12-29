@@ -319,8 +319,9 @@ namespace PCR {
       IntPtr fg = GetForegroundWindow(); uint pid = 0; GetWindowThreadProcessId(fg, out pid); string[] no = new string[] { pid.ToString(), "", "" };
       GTI g = new GTI(); g.cb = Marshal.SizeOf(typeof(GTI)); if (fg == IntPtr.Zero || IsIconic(fg) || !GetGUIThreadInfo(0, ref g) || g.focus == IntPtr.Zero) { if (fg == IntPtr.Zero || IsIconic(fg)) no[0] = "0"; return no; }
       StringBuilder c = new StringBuilder(100); GetClassName(g.focus, c, 100); no[1] = c.ToString(); string k = no[1].ToLowerInvariant();
-      if (k != "edit" && k.IndexOf("richedit") < 0) return no;
+      if (k != "edit" && k.IndexOf("richedit") < 0 && !k.StartsWith("windowsforms10.edit.")) return no;
       if ((GetWindowLong(g.focus, -16) & 0x800) != 0) { no[2] = "readonly"; return no; }
+      if ((GetWindowLong(g.focus, -16) & 0x20) != 0) { no[2] = "password"; return no; }
       IntPtr s; if (SendMessageTimeout(g.focus, 0xB0, IntPtr.Zero, IntPtr.Zero, 2, 500, out s) == IntPtr.Zero) return no;
       long v = s.ToInt64() & 0xFFFFFFFF; no[2] = (v & 0xFFFF) > (v >> 16) || v == 0xFFFFFFFF ? "unsure" : (v & 0xFFFF) == (v >> 16) ? "ok" : "selected"; return no;
     }
@@ -521,6 +522,11 @@ function Use-Jarvis($b) {
   if ($do -eq 'quiet') { Set-Mark $JQuiet ($b.on -eq $true) }
   if ($do -eq 'handsoff') { Set-Mark $JClick $false }
   if ($do -eq 'blind') { Set-Mark $JLook $false }  # the same goes for looking at the screen
+  if ($do -eq 'dictate') {  # words you spoke while holding Ctrl+Alt+D, typed where your cursor is. It has the same checks as typing from the phone.
+    $t = ([string]$b.text) -replace '[\x00-\x1f\x7f]', ' '; if (-not $t.Trim() -or $t.Length -gt 500) { return @{ no='There was nothing to type.' } }
+    $m = $(if ($Test) { if (Test-Path (Join-Path $Dir 'fake-textbox.txt')) { '' } else { 'Click in a text box on your PC first.' } } else { Test-TextBox }); if ($m) { return @{ no=$m } }
+    if ($Test) { Log "TEST dictate $($t.Length)" } else { [PCR.In]::Text($t) }; return @{ ok=$true }
+  }
   if ($do -eq 'deaf') { Set-Mark $JWake $false }  # listening can be turned off from the phone, never on
   if ($do -eq 'remove') {
     Stop-Jarvis; Start-Sleep 1; foreach ($f in $JLink, $JWake, $JQuiet, $JLook, $JClick, (Join-Path $Dir 'jarvis-teach.txt')) { Set-Mark $f $false }
@@ -1345,10 +1351,10 @@ function Test-TextBox {
       $w = [PCR.Wnd]::Box(); if ($w[0] -eq '0') { return $no }
       $pn = (Get-Process -Id ([int]$w[0])).ProcessName
       if ($pn -match '^(cmd|powershell|powershell_ise|pwsh|WindowsTerminal|conhost|OpenConsole|wsl|bash|mintty|putty|regedit|mmc|explorer|Taskmgr)$') { return "I don't type into that kind of window." }
-      if ($w[2] -eq 'ok') { return '' }; if ($w[2] -eq 'selected') { return $sel }
+      if ($w[2] -eq 'password') { return 'I leave password boxes to you.' }; if ($w[2] -eq 'ok') { return '' }; if ($w[2] -eq 'selected') { return $sel }
       # It is a text box, but it won't say what is selected. The right arrow steps past any selection without changing it.
       if ($w[2] -eq 'unsure') { [PCR.In]::Key(0x27); Start-Sleep -Milliseconds 80; return '' }; if ($w[2] -eq 'readonly') { return $no }
-      $f = [Windows.Automation.AutomationElement]::FocusedElement; if (-not $f -or $f.Current.ProcessId -ne [int]$w[0]) { $look = "$pn focus is elsewhere"; continue }
+      $f = [Windows.Automation.AutomationElement]::FocusedElement; if (-not $f -or $f.Current.ProcessId -ne [int]$w[0]) { $look = "$pn focus is elsewhere"; continue }; if ($f.Current.IsPassword) { return 'I leave password boxes to you.' }
       $o = $null; $t = $null; $v = $f.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$o); $hasText = $f.TryGetCurrentPattern([Windows.Automation.TextPattern]::Pattern, [ref]$t)
       $k = $f.Current.ControlType.ProgrammaticName; $look = "$pn $k value=$v text=$hasText class=$($w[1])"
       # Rich boxes on web pages have no simple value, but they do say whether they can be edited.
